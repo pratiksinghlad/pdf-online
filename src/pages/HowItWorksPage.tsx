@@ -217,7 +217,7 @@ export function HowItWorksPage() {
                                     <Text fontSize="sm" color="gray.600">
                                         • <Code fontSize="xs">context/PDFContext.tsx</Code> - Main state and merge logic<br />
                                         • <Code fontSize="xs">workers/pdfWorker.ts</Code> - PDF merging in background thread<br />
-                                        • <Code fontSize="xs">components/FileList.tsx</Code> - Drag-and-drop sorting
+                                        • <Code fontSize="xs">features/merge/components/FileList.tsx</Code> - Drag-and-drop sorting
                                     </Text>
                                 </Box>
                             </VStack>

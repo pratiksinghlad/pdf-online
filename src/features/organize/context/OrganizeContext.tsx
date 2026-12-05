@@ -1,7 +1,7 @@
-/* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useReducer, useCallback, useRef, useEffect } from 'react';
 import { generateId, readFileAsArrayBuffer, isValidPDF, downloadBlob } from '../../../utils';
 import OrganizeWorker from '../workers/organizeWorker?worker';
+import { loadPdfjs } from '../../../utils/pdfjs';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -184,9 +184,7 @@ async function generatePageThumbnails(
     pageCount: number,
     onThumbnail: (pageIndex: number, url: string) => void,
 ): Promise<void> {
-    const pdfjsLib = await import('pdfjs-dist');
-    pdfjsLib.GlobalWorkerOptions.workerSrc =
-        `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+    const pdfjsLib = await loadPdfjs();
 
     const task = pdfjsLib.getDocument({ data: buffer.slice(0) });
     const pdf = await task.promise;
@@ -213,7 +211,6 @@ async function generatePageThumbnails(
                         const ctx = canvas.getContext('2d');
                         if (!ctx) return;
 
-                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
                         await page.render({ canvasContext: ctx, viewport } as any).promise;
                         const url = canvas.toDataURL('image/jpeg', 0.7);
                         onThumbnail(i, url);
@@ -226,7 +223,7 @@ async function generatePageThumbnails(
         await Promise.all(promises);
     }
 
-    pdf.destroy();
+    void pdf.cleanup();
 }
 
 // ---------------------------------------------------------------------------
@@ -267,12 +264,10 @@ export function OrganizeProvider({ children }: { children: React.ReactNode }) {
             const buffer = await readFileAsArrayBuffer(pdf);
 
             // Get page count via pdfjs
-            const pdfjsLib = await import('pdfjs-dist');
-            pdfjsLib.GlobalWorkerOptions.workerSrc =
-                `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+            const pdfjsLib = await loadPdfjs();
             const doc = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
             const pageCount = doc.numPages;
-            doc.destroy();
+            void doc.cleanup();
 
             // Initialize page objects
             const newPageIds = new Map<number, string>();

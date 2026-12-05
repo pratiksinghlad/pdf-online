@@ -3,7 +3,6 @@
  * Handles heavy PDF operations in a separate thread
  * Uses transferable objects to minimize memory copying
  */
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { PDFDocument } from 'pdf-lib';
 import { MergeOrchestrator } from './processors/orchestrator';
 

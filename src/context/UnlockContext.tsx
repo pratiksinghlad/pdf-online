@@ -2,25 +2,20 @@ import React, { createContext, useContext, useReducer, useCallback } from "react
 import type { UnlockFileInfo } from "../types";
 import { generateId, readFileAsArrayBuffer, getFileCategory } from "../utils";
 import QPDFWorker from "../workers/qpdf.worker?worker";
-import * as pdfjsLib from "pdfjs-dist";
-
-// Configure pdfjs for encryption check
-if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
-}
+import { loadPdfjs } from "../utils/pdfjs";
 
 /**
  * Check whether a PDF buffer is password-protected using pdfjs-dist.
  */
 async function checkIfEncrypted(buffer: ArrayBuffer): Promise<boolean> {
   try {
+    const pdfjsLib = await loadPdfjs();
     const loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(buffer.slice(0)),
     });
     const pdf = await loadingTask.promise;
-    pdf.destroy();
+    void pdf.cleanup();
     return false;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } catch (err: any) {
     if (err.name === "PasswordException") {
       return true;
@@ -182,7 +177,6 @@ export function UnlockProvider({ children }: { children: React.ReactNode }) {
         const buffer = await readFileAsArrayBuffer(fileInfo.file);
         
         // Structural unlock via QPDF Worker
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const result = await new Promise<any>((resolve, reject) => {
           if (!workerRef.current) return reject("Worker not initialized");
           
@@ -264,7 +258,6 @@ export function UnlockProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
-// eslint-disable-next-line react-refresh/only-export-components
 export function useUnlock() {
   const ctx = useContext(UnlockContext);
   if (!ctx) throw new Error("useUnlock must be used within UnlockProvider");

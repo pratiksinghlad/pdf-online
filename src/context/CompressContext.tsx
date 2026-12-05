@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any, react-refresh/only-export-components */
 import React, {
   createContext,
   useContext,
@@ -24,7 +23,8 @@ import {
   getCompressionService,
   type CompressionService,
 } from "../services/compressionService";
-import PDFWorker from "../workers/pdfWorker?worker";
+import { clampCustomDpi } from "../services/compressionConfig";
+import { loadPdfjs } from "../utils/pdfjs";
 
 // State interface
 interface CompressState {
@@ -71,7 +71,6 @@ const initialState: CompressState = {
     level: "best",
     customDpi: 150,
     removeMetadata: true,
-    flattenAnnotations: false,
   },
   isLoading: false,
   error: null,
@@ -169,119 +168,53 @@ const CompressContext = createContext<CompressContextValue | null>(null);
 // Provider component
 export function CompressProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(compressReducer, initialState);
-  const workerRef = useRef<Worker | null>(null);
   const compressionServiceRef = useRef<CompressionService | null>(null);
   const compressAbortRef = useRef(false);
 
-  // Initialize workers
   useEffect(() => {
-    // 1. Legacy PDF worker (for page count)
-    try {
-      console.log("Initializing PDF Worker for page counts...");
-      workerRef.current = new PDFWorker();
-      workerRef.current.onerror = (e) => {
-        console.error("Legacy worker error:", e);
-      };
-    } catch (error) {
-      console.error("Failed to initialize PDF worker:", error);
-    }
-
-    // 2. Compression service (Web Worker-based)
     const service = getCompressionService();
     compressionServiceRef.current = service;
 
     service
       .initialize()
       .then(({ engine }) => {
-        console.log(`Compression service ready with engine: ${engine}`);
         dispatch({ type: "SET_ENGINE", payload: engine });
       })
       .catch((err) => {
-        console.error("Failed to initialize compression service:", err);
+        console.error("Failed to initialize compression service", err);
         dispatch({ type: "SET_ENGINE", payload: "canvas-fallback" });
       });
 
     return () => {
-      workerRef.current?.terminate();
-      service.cancel(); // Don't destroy singleton, just cancel pending
+      service.cancel();
     };
   }, []);
 
-  // Generate thumbnail using pdfjs-dist
-  const generateThumbnail = useCallback(
-    async (buffer: ArrayBuffer): Promise<string | null> => {
-      try {
-        const pdfjsLib = await import("pdfjs-dist");
-        pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
-
-        const loadingTask = pdfjsLib.getDocument({ data: buffer.slice(0) });
-        const pdf = await loadingTask.promise;
-        const page = await pdf.getPage(1);
-
-        const originalViewport = page.getViewport({ scale: 1 });
-        const scale = 96 / originalViewport.height;
-        const viewport = page.getViewport({ scale });
-
-        const canvas = document.createElement("canvas");
-        const context = canvas.getContext("2d");
-        if (!context) return null;
-
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-
-        await page.render({
-          canvasContext: context,
-          viewport,
-        } as any).promise;
-
-        const thumbnailUrl = canvas.toDataURL("image/jpeg", 0.7);
-        pdf.destroy();
-
-        return thumbnailUrl;
-      } catch (error) {
-        console.error("Failed to generate thumbnail:", error);
-        return null;
+  const inspectPdf = useCallback(async (buffer: ArrayBuffer) => {
+    try {
+      const pdfjsLib = await loadPdfjs();
+      const pdf = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
+      const pageCount = pdf.numPages;
+      const page = await pdf.getPage(1);
+      const originalViewport = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: 96 / originalViewport.height });
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d");
+      if (!context) {
+        void pdf.cleanup();
+        return { pageCount, thumbnailUrl: null };
       }
-    },
-    [],
-  );
-
-  // Get page count using legacy worker
-  const getPageCount = useCallback(
-    async (buffer: ArrayBuffer): Promise<number> => {
-      return new Promise((resolve) => {
-        if (!workerRef.current) {
-          console.warn("Worker not available for getPageCount");
-          resolve(0);
-          return;
-        }
-
-        const id = generateId();
-        const bufferToTransfer = buffer.slice(0);
-
-        const handler = (event: MessageEvent) => {
-          if (event.data.id === id) {
-            workerRef.current?.removeEventListener("message", handler);
-            resolve(
-              event.data.result.success ? event.data.result.pageCount : 0,
-            );
-          }
-        };
-
-        workerRef.current.addEventListener("message", handler);
-        workerRef.current.postMessage(
-          { type: "getPageCount", payload: { buffer: bufferToTransfer }, id },
-          [bufferToTransfer],
-        );
-
-        setTimeout(() => {
-          workerRef.current?.removeEventListener("message", handler);
-          resolve(0);
-        }, 10000);
-      });
-    },
-    [],
-  );
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      await page.render({ canvasContext: context, viewport, canvas }).promise;
+      const thumbnailUrl = canvas.toDataURL("image/jpeg", 0.7);
+      void pdf.cleanup();
+      return { pageCount, thumbnailUrl };
+    } catch (error) {
+      console.error("Failed to inspect PDF", error);
+      return { pageCount: 0, thumbnailUrl: null };
+    }
+  }, []);
 
   // Add files
   const addFiles = useCallback(
@@ -330,10 +263,7 @@ export function CompressProvider({ children }: { children: React.ReactNode }) {
           }
 
           const buffer = await readFileAsArrayBuffer(fileInfo.file);
-          const [pageCount, thumbnailUrl] = await Promise.all([
-            getPageCount(buffer),
-            generateThumbnail(buffer),
-          ]);
+          const { pageCount, thumbnailUrl } = await inspectPdf(buffer);
 
           dispatch({
             type: "UPDATE_FILE",
@@ -366,7 +296,7 @@ export function CompressProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [generateThumbnail, getPageCount],
+    [inspectPdf],
   );
 
   // Remove file
@@ -511,22 +441,24 @@ export function CompressProvider({ children }: { children: React.ReactNode }) {
           const result = await service.compressFile(
             buffer,
             state.compressionOptions.level,
-            state.compressionOptions.removeMetadata,
-            (progress, message) => {
-              dispatch({
-                type: "SET_COMPRESSION_PROGRESS",
-                payload: {
-                  status: "compressing",
-                  progress: Math.round(
-                    (i / totalFiles) * 100 + progress / totalFiles,
-                  ),
-                  message,
-                  currentFileIndex: i + 1,
-                  totalFiles,
-                },
-              });
+            {
+              removeMetadata: state.compressionOptions.removeMetadata,
+              customDpi: clampCustomDpi(state.compressionOptions.customDpi),
+              onProgress: (progress, message) => {
+                dispatch({
+                  type: "SET_COMPRESSION_PROGRESS",
+                  payload: {
+                    status: "compressing",
+                    progress: Math.round(
+                      (i / totalFiles) * 100 + progress / totalFiles,
+                    ),
+                    message,
+                    currentFileIndex: i + 1,
+                    totalFiles,
+                  },
+                });
+              },
             },
-            state.compressionOptions.customDpi,
           );
 
           if (result.success) {

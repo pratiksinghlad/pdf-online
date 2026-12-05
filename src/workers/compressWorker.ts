@@ -11,7 +11,6 @@
  *
  * Vite-compatible: loaded via `new Worker(new URL('./compressWorker.ts', import.meta.url))`
  */
-/* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { PDFDocument } from 'pdf-lib';
 import { getGhostscriptArgs } from '../services/compressionConfig';

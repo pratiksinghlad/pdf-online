@@ -23,6 +23,10 @@ out.txt
 
 node_modules
 dist
+
+# Vite bundles TypeScript. Never keep tsc output beside sources.
+src/**/*.js
+vite.config.js
 dist-ssr
 release
 *.local

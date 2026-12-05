@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any, prefer-const, react-refresh/only-export-components */
 import React, {
   createContext,
   useContext,
@@ -18,6 +17,7 @@ import {
   formatFileSize,
 } from "../utils";
 import PDFWorker from "../workers/pdfWorker?worker";
+import { loadPdfjs } from "../utils/pdfjs";
 
 // State interface
 interface PDFState {
@@ -166,12 +166,7 @@ export function PDFProvider({ children }: { children: React.ReactNode }) {
           }
           return null;
         }
-        // Lazy load pdfjs-dist
-        const pdfjsLib = await import("pdfjs-dist");
-
-        // Set worker source - using a CDN is the most reliable way for now to avoid build issues
-        // In a production app with proper Vite config, we could use the local file
-        pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+        const pdfjsLib = await loadPdfjs();
 
         const loadingTask = pdfjsLib.getDocument({ data: buffer.slice(0) });
         const pdf = await loadingTask.promise;
@@ -197,7 +192,7 @@ export function PDFProvider({ children }: { children: React.ReactNode }) {
         const thumbnailUrl = canvas.toDataURL("image/jpeg", 0.7);
 
         // Cleanup
-        pdf.destroy();
+        void pdf.cleanup();
 
         return thumbnailUrl;
       } catch (error) {

@@ -1,7 +1,7 @@
-/* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useReducer, useCallback, useRef, useEffect } from 'react';
 import { generateId, readFileAsArrayBuffer, isValidPDF, downloadBlob } from '../utils';
 import SplitWorker from '../workers/splitWorker?worker';
+import { loadPdfjs } from '../utils/pdfjs';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -116,8 +116,7 @@ const SplitContext = createContext<SplitContextValue | null>(null);
 
 async function generateThumbnail(buffer: ArrayBuffer): Promise<string | null> {
     try {
-        const pdfjsLib = await import('pdfjs-dist');
-        pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+        const pdfjsLib = await loadPdfjs();
         const task = pdfjsLib.getDocument({ data: buffer.slice(0) });
         const pdf = await task.promise;
         const page = await pdf.getPage(1);
@@ -127,10 +126,9 @@ async function generateThumbnail(buffer: ArrayBuffer): Promise<string | null> {
         canvas.height = viewport.height;
         const ctx = canvas.getContext('2d');
         if (!ctx) return null;
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         await page.render({ canvasContext: ctx, viewport } as any).promise;
         const url = canvas.toDataURL('image/jpeg', 0.7);
-        pdf.destroy();
+        void pdf.cleanup();
         return url;
     } catch {
         return null;
@@ -190,11 +188,9 @@ export function SplitProvider({ children }: { children: React.ReactNode }) {
             const pageCount = await new Promise<number>((resolve) => {
                 if (!workerRef.current) { resolve(0); return; }
                 // We re-use pdfjs for page count to avoid loading the split worker twice
-                import('pdfjs-dist').then((pdfjsLib) => {
-                    pdfjsLib.GlobalWorkerOptions.workerSrc =
-                        `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+                loadPdfjs().then((pdfjsLib) => {
                     pdfjsLib.getDocument({ data: buffer.slice(0) }).promise
-                        .then((doc) => { resolve(doc.numPages); doc.destroy(); })
+                        .then((doc) => { resolve(doc.numPages); void doc.cleanup(); })
                         .catch(() => resolve(0));
                 });
             });
@@ -219,7 +215,6 @@ export function SplitProvider({ children }: { children: React.ReactNode }) {
                 },
             });
         }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     const removeFile = useCallback(() => {

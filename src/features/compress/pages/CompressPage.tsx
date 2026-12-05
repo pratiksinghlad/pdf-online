@@ -6,7 +6,28 @@ import { CompressProvider, useCompress } from '../../../context/CompressContext'
 import { CompressDropZone } from '../components/CompressDropZone';
 import { CompressFileList } from '../components/CompressFileList';
 import { CompressOptionsPanel } from '../components/CompressOptionsPanel';
-import { MotionBox } from '../../../components';
+import { MotionBox, FeatureGrid } from '../../../components';
+
+const COMPRESS_FEATURES = [
+    {
+        emoji: '🔒',
+        bg: 'green.100',
+        title: '100% Private',
+        description: 'All compression happens in your browser. Your files are never uploaded to any server.',
+    },
+    {
+        emoji: '✨',
+        bg: 'blue.100',
+        title: 'Quality Preserved',
+        description: 'Smart compression maintains document quality while significantly reducing file size.',
+    },
+    {
+        emoji: '⚡',
+        bg: 'purple.100',
+        title: 'Lightning Fast',
+        description: 'Compress multiple PDFs instantly. No waiting for uploads or downloads.',
+    },
+] as const;
 
 function CompressPageContent() {
     const { files, addFiles } = useCompress();
@@ -244,129 +265,8 @@ function CompressPageContent() {
                 </Box>
             )}
 
-            {/* Why Choose Section */}
             {!hasFiles && (
-                <Box bg="gray.50" py={{ base: 10, md: 16 }} mt={6}>
-                    <Container maxW="1000px" px={{ base: 4, md: 6 }}>
-                        <VStack gap={8}>
-                            <Heading
-                                as="h2"
-                                fontSize={{ base: 'xl', md: '2xl' }}
-                                fontWeight="700"
-                                color="gray.800"
-                                textAlign="center"
-                            >
-                                Why Compress with PDF Online?
-                            </Heading>
-
-                            <Box
-                                display="grid"
-                                gridTemplateColumns={{ base: '1fr', md: 'repeat(3, 1fr)' }}
-                                gap={6}
-                                w="100%"
-                            >
-                                {/* Privacy */}
-                                <MotionBox
-                                    bg="white"
-                                    p={6}
-                                    borderRadius="xl"
-                                    border="1px solid"
-                                    borderColor="gray.100"
-                                    shadow="sm"
-                                    initial={{ opacity: 0, y: 20 }}
-                                    whileInView={{ opacity: 1, y: 0 }}
-                                    viewport={{ once: true }}
-                                    transition={{ delay: 0.1 }}
-                                >
-                                    <Box
-                                        w={12}
-                                        h={12}
-                                        bg="green.100"
-                                        borderRadius="xl"
-                                        display="flex"
-                                        alignItems="center"
-                                        justifyContent="center"
-                                        mb={4}
-                                    >
-                                        <Text fontSize="2xl">🔒</Text>
-                                    </Box>
-                                    <Heading as="h3" fontSize="lg" fontWeight="600" color="gray.800" mb={2}>
-                                        100% Private
-                                    </Heading>
-                                    <Text fontSize="sm" color="gray.600">
-                                        All compression happens in your browser. Your files are never uploaded to any server.
-                                    </Text>
-                                </MotionBox>
-
-                                {/* Quality */}
-                                <MotionBox
-                                    bg="white"
-                                    p={6}
-                                    borderRadius="xl"
-                                    border="1px solid"
-                                    borderColor="gray.100"
-                                    shadow="sm"
-                                    initial={{ opacity: 0, y: 20 }}
-                                    whileInView={{ opacity: 1, y: 0 }}
-                                    viewport={{ once: true }}
-                                    transition={{ delay: 0.2 }}
-                                >
-                                    <Box
-                                        w={12}
-                                        h={12}
-                                        bg="blue.100"
-                                        borderRadius="xl"
-                                        display="flex"
-                                        alignItems="center"
-                                        justifyContent="center"
-                                        mb={4}
-                                    >
-                                        <Text fontSize="2xl">✨</Text>
-                                    </Box>
-                                    <Heading as="h3" fontSize="lg" fontWeight="600" color="gray.800" mb={2}>
-                                        Quality Preserved
-                                    </Heading>
-                                    <Text fontSize="sm" color="gray.600">
-                                        Smart compression maintains document quality while significantly reducing file size.
-                                    </Text>
-                                </MotionBox>
-
-                                {/* Easy */}
-                                <MotionBox
-                                    bg="white"
-                                    p={6}
-                                    borderRadius="xl"
-                                    border="1px solid"
-                                    borderColor="gray.100"
-                                    shadow="sm"
-                                    initial={{ opacity: 0, y: 20 }}
-                                    whileInView={{ opacity: 1, y: 0 }}
-                                    viewport={{ once: true }}
-                                    transition={{ delay: 0.3 }}
-                                >
-                                    <Box
-                                        w={12}
-                                        h={12}
-                                        bg="purple.100"
-                                        borderRadius="xl"
-                                        display="flex"
-                                        alignItems="center"
-                                        justifyContent="center"
-                                        mb={4}
-                                    >
-                                        <Text fontSize="2xl">⚡</Text>
-                                    </Box>
-                                    <Heading as="h3" fontSize="lg" fontWeight="600" color="gray.800" mb={2}>
-                                        Lightning Fast
-                                    </Heading>
-                                    <Text fontSize="sm" color="gray.600">
-                                        Compress multiple PDFs instantly. No waiting for uploads or downloads.
-                                    </Text>
-                                </MotionBox>
-                            </Box>
-                        </VStack>
-                    </Container>
-                </Box>
+                <FeatureGrid title="Why Compress with PDF Online?" features={COMPRESS_FEATURES} />
             )}
         </Box>
     );

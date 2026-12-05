@@ -21,7 +21,6 @@ import { useOrganize } from '../context/OrganizeContext';
 import { PageCard } from './PageCard';
 import type { OrganizedPage } from '../context/OrganizeContext';
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const MotionBox: any = (motion as any)(Box);
 
 export function PageGrid() {
@@ -197,7 +196,7 @@ export function PageGrid() {
                                                 display: 'block',
                                                 borderRadius: '8px',
                                             },
-                                        } as any)} // eslint-disable-line @typescript-eslint/no-explicit-any
+                                        } as any)}
                                     />
                                 </Box>
                             </MotionBox>

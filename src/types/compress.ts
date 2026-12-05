@@ -24,9 +24,8 @@ export interface CompressionProfile {
 // ─── Compression Options ────────────────────────────────────────────────────
 export interface CompressionOptions {
     level: CompressionLevel;
-    customDpi?: number; // Added for 'custom' level
+    customDpi?: number;
     removeMetadata: boolean;
-    flattenAnnotations: boolean;
 }
 
 // ─── File State ─────────────────────────────────────────────────────────────
@@ -130,20 +129,3 @@ export type CompressWorkerResponse =
           };
       };
 
-// ─── Legacy (kept for backward compat with pdfWorker) ───────────────────────
-export interface CompressWorkerInput {
-    files: {
-        id: string;
-        buffer: ArrayBuffer;
-        name: string;
-    }[];
-    options: CompressionOptions;
-}
-
-export interface CompressWorkerOutput {
-    success: boolean;
-    data?: ArrayBuffer;
-    originalSize?: number;
-    compressedSize?: number;
-    error?: string;
-}

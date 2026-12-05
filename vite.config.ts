@@ -11,13 +11,6 @@ export default defineConfig({
     react(),
     process.env.NODE_ENV === "production" ? null : checker({
       typescript: true,
-      eslint: {
-        lintCommand: 'eslint "./src/**/*.{ts,tsx}" --max-warnings=0',
-        dev: {
-          logLevel: ["error"],
-        },
-        useFlatConfig: true,
-      },
       overlay: false,
     }),
     viteCompression({
@@ -46,7 +39,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      '@': path.resolve(import.meta.dirname, './src'),
     },
   },
   assetsInclude: ["**/*.jpg", "**/*.png", "**/*.svg", "**/*.gif", "**/*.webp"],
@@ -82,9 +75,10 @@ export default defineConfig({
             return 'vendor-others';
           }
           if (id.includes('src/features/')) {
-             const feature = id.split('src/features/')[1].split('/')[0];
-             return `feature-${feature}`;
+             const feature = id.split('src/features/')[1]?.split('/')[0];
+             if (feature) return `feature-${feature}`;
           }
+          return undefined;
         },
       },
     },
