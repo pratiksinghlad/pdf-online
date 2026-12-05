@@ -5,7 +5,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useSplit, type PageRange } from '../../../context/SplitContext';
 import { LabeledNumberInput } from '../../../components/NumberInput';
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const MotionBox: any = (motion as any)(Box);
 
 const BRAND = '#e53e3e';

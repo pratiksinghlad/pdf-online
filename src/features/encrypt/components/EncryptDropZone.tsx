@@ -4,7 +4,6 @@ import { useDropzone } from "react-dropzone";
 import { motion } from "framer-motion";
 import { useEncrypt } from "../../../context/EncryptContext";
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const MotionBox: any = (motion as any)(Box);
 
 export function EncryptDropZone() {

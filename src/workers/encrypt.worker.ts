@@ -17,7 +17,6 @@ self.addEventListener("message", async (event: MessageEvent) => {
         { transfer: [encryptedPdfBytes.buffer] }
       );
     } 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     catch (error: any) {
       self.postMessage({ id, result: { success: false, error: error.message || error.toString() } });
     }

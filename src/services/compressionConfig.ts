@@ -1,104 +1,108 @@
-/**
- * Compression Configuration – Strategy Pattern
- *
- * DRY configuration for Ghostscript arguments and canvas fallback settings.
- * Each profile maps to a -dPDFSETTINGS level with specific DPI targets.
- */
 import type { CompressionLevel, CompressionProfile } from '../types/compress';
 
-// ─── Profile Registry ───────────────────────────────────────────────────────
+export const MIN_CUSTOM_DPI = 72;
+export const MAX_CUSTOM_DPI = 500;
+const DEFAULT_CUSTOM_DPI = 200;
 
 export const COMPRESSION_PROFILES: Record<CompressionLevel, CompressionProfile> = {
     best: {
         name: 'Best',
         level: 'best',
-        description: 'Best quality, 150 DPI images',
+        description: 'Best quality, 200 DPI images',
         gsSettings: '/ebook',
-        dpi: 150,
-        canvasScale: 1.5,    // ~144 DPI render
-        canvasQuality: 0.75, // 75% JPEG quality
+        dpi: 200,
+        canvasScale: 1.5,
+        canvasQuality: 0.75,
     },
-    basic: { // User requested rename to "Advance" but keeping key 'basic' for now to minimize refactors
+    basic: {
         name: 'Advance',
         level: 'basic',
         description: 'Smallest file size, 90 DPI images',
         gsSettings: '/screen',
         dpi: 90,
-        canvasScale: 1.0,    // ~96 DPI render
-        canvasQuality: 0.60, // 60% JPEG quality
+        canvasScale: 1.0,
+        canvasQuality: 0.6,
     },
     custom: {
         name: 'Custom',
         level: 'custom',
-        description: 'Custom DPI (72-200)',
-        gsSettings: '/ebook', // Use ebook as flexible base
-        dpi: 150, // Default if not provided
-        canvasScale: 1.5,
+        description: 'Custom DPI (72–500)',
+        gsSettings: '/ebook',
+        dpi: DEFAULT_CUSTOM_DPI,
+        canvasScale: DEFAULT_CUSTOM_DPI / 72,
         canvasQuality: 0.75,
     },
-} as const;
+};
 
-// ─── Ghostscript Argument Builder (DRY) ─────────────────────────────────────
+export function clampCustomDpi(value: number | undefined, fallback = DEFAULT_CUSTOM_DPI): number {
+    if (value === undefined || !Number.isFinite(value)) return fallback;
+    return Math.min(MAX_CUSTOM_DPI, Math.max(MIN_CUSTOM_DPI, Math.round(value)));
+}
+
+function resolveDpi(level: CompressionLevel, customDpi: number | undefined): number {
+    const profile = COMPRESSION_PROFILES[level];
+    if (level !== 'custom') return profile.dpi;
+    return clampCustomDpi(customDpi, profile.dpi);
+}
+
+function gsSettingsFor(level: CompressionLevel, dpi: number): CompressionProfile['gsSettings'] {
+    if (level !== 'custom') return COMPRESSION_PROFILES[level].gsSettings;
+    if (dpi >= 300) return '/prepress';
+    if (dpi >= 150) return '/printer';
+    if (dpi >= 100) return '/ebook';
+    return '/screen';
+}
+
+function jpegQualityForDpi(dpi: number): number {
+    if (dpi >= 300) return 0.86;
+    if (dpi >= 150) return 0.75;
+    if (dpi >= 100) return 0.68;
+    return 0.6;
+}
 
 /**
- * Build Ghostscript CLI args for the given compression profile.
- * These args are passed to the GS WASM module.
+ * Ghostscript args. Preset DPI and PDFSETTINGS stay the same.
+ * Pass-through and font subsetting skip work that would not change the picture.
  */
 export function getGhostscriptArgs(
     inputPath: string,
     outputPath: string,
     level: CompressionLevel,
-    customDpi?: number
+    customDpi?: number,
 ): string[] {
-    const profile = COMPRESSION_PROFILES[level];
-    const targetDpi = (level === 'custom' && customDpi) ? customDpi : profile.dpi;
-
-    // Adjust GS settings based on DPI if Custom
-    // If DPI < 100, use /screen to get better compression ratios
-    // Otherwise use /ebook to preserve quality
-    const gsSettings = (level === 'custom' && targetDpi < 100) 
-        ? '/screen' 
-        : profile.gsSettings;
-
+    const dpi = resolveDpi(level, customDpi);
     return [
         '-sDEVICE=pdfwrite',
-        `-dPDFSETTINGS=${gsSettings}`,
+        `-dPDFSETTINGS=${gsSettingsFor(level, dpi)}`,
         '-dNOPAUSE',
         '-dBATCH',
         '-dQUIET',
-        // Image downsampling
+        '-dDetectDuplicateImages=true',
+        '-dCompressFonts=true',
+        '-dSubsetFonts=true',
+        '-dPassThroughJPEGImages=true',
         '-dDownsampleColorImages=true',
         '-dDownsampleGrayImages=true',
         '-dDownsampleMonoImages=true',
-        `-dColorImageResolution=${targetDpi}`,
-        `-dGrayImageResolution=${targetDpi}`,
-        `-dMonoImageResolution=${targetDpi}`,
-        // Compatibility
+        `-dColorImageResolution=${dpi}`,
+        `-dGrayImageResolution=${dpi}`,
+        `-dMonoImageResolution=${dpi}`,
         '-dCompatibilityLevel=1.5',
         '-dAutoRotatePages=/None',
-        // I/O
         `-sOutputFile=${outputPath}`,
         inputPath,
     ];
 }
 
-/**
- * Get the canvas fallback configuration for a given level.
- */
-export function getCanvasFallbackConfig(level: CompressionLevel, customDpi?: number) {
+export function getCanvasFallbackConfig(level: CompressionLevel, customDpi?: number): {
+    scale: number;
+    quality: number;
+    dpi: number;
+} {
     const profile = COMPRESSION_PROFILES[level];
-    const dpi = (level === 'custom' && customDpi) ? customDpi : profile.dpi;
-    
-    // Scale canvas based on target DPI (96 is browser standard)
-    // e.g. 150 DPI -> 1.56 scale
-    const scale = dpi / 96;
-
-    // Adjust quality slightly based on DPI
-    const quality = dpi < 100 ? 0.6 : 0.75;
-
-    return {
-        scale,
-        quality,
-        dpi,
-    };
+    if (level !== 'custom') {
+        return { scale: profile.canvasScale, quality: profile.canvasQuality, dpi: profile.dpi };
+    }
+    const dpi = resolveDpi(level, customDpi);
+    return { scale: dpi / 72, quality: jpegQualityForDpi(dpi), dpi };
 }

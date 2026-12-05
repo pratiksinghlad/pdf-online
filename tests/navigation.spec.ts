@@ -87,4 +87,17 @@ test.describe('PDF Online Navigation and Basic UI Tests', () => {
     const header = page.getByRole('heading', { name: /PDF to Image/i });
     await expect(header).toBeVisible();
   });
+
+  test('custom compression accepts up to 500 DPI', async ({ page }) => {
+    await page.goto('compress');
+    const dropzone = page.getByRole('button', { name: /Drop PDF files here/i });
+    await dropzone.locator('input[type="file"]').setInputFiles('tests/fixtures/tiny.pdf');
+    const custom = page.getByRole('button', { name: /Custom DPI/i });
+    await expect(custom).toBeVisible();
+    await custom.click();
+    const dpi = page.getByRole('spinbutton', { name: /Resolution/i });
+    await expect(dpi).toBeVisible();
+    await expect(dpi).toHaveAttribute('max', '500');
+    await expect(dpi).toHaveAttribute('min', '72');
+  });
 });

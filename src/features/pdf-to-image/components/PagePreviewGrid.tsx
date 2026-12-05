@@ -3,7 +3,6 @@ import { Download, Check } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { usePdfToImage } from '../context/PdfToImageContext';
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const MotionBox: any = (motion as any)(Box);
 
 export function PagePreviewGrid() {

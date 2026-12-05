@@ -180,7 +180,6 @@ export function EncryptProvider({ children }: { children: React.ReactNode }) {
          });
          
        } 
-       // eslint-disable-next-line @typescript-eslint/no-explicit-any
        catch (err: any) {
          dispatch({
            type: "UPDATE_FILE",
@@ -217,7 +216,6 @@ export function EncryptProvider({ children }: { children: React.ReactNode }) {
 }
 
 
-// eslint-disable-next-line react-refresh/only-export-components
 export function useEncrypt() {
   const ctx = useContext(EncryptContext);
   if (!ctx) throw new Error("useEncrypt must be used within EncryptProvider");

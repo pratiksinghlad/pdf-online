@@ -4,7 +4,6 @@ import { useDropzone } from "react-dropzone";
 import { motion } from "framer-motion";
 import { useUnlock } from "../../../context/UnlockContext";
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const MotionBox: any = (motion as any)(Box);
 
 export function UnlockDropZone() {

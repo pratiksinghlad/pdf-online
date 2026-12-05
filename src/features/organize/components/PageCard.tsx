@@ -174,7 +174,7 @@ export function PageCard({ page, displayIndex, onRotate, onDelete, onToggleSelec
                             transition: 'transform 0.3s ease',
                             draggable: false,
                             userSelect: 'none',
-                        } as any)} // eslint-disable-line @typescript-eslint/no-explicit-any
+                        } as any)}
                     />
                 ) : (
                     <Center

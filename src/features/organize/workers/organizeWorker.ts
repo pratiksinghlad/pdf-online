@@ -142,7 +142,6 @@ async function getPageCount(input: GetPageCountInput): Promise<GetPageCountResul
 // Message handler
 // ---------------------------------------------------------------------------
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 self.onmessage = async (event: MessageEvent) => {
     const { type, payload, id } = event.data;
 

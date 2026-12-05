@@ -1,6 +1,6 @@
-/* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useReducer, useCallback } from 'react';
 import { generateId, readFileAsArrayBuffer, isValidPDF, downloadBlob } from '../../../utils';
+import { loadPdfjs } from '../../../utils/pdfjs';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -172,7 +172,6 @@ function getMimeType(format: ImageFormat): string {
 
 /** Render a single PDF page to a Blob at the given scale + format. */
 async function renderPageToBlob(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     pdfDoc: any,
     pageNumber: number,
     scale: number,
@@ -188,7 +187,6 @@ async function renderPageToBlob(
     canvas.height = viewport.height;
     const ctx = canvas.getContext('2d')!;
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (page.render({ canvasContext: ctx, viewport } as any)).promise;
 
     // Full-size blob
@@ -207,7 +205,6 @@ async function renderPageToBlob(
     thumbCanvas.width = thumbViewport.width;
     thumbCanvas.height = thumbViewport.height;
     const thumbCtx = thumbCanvas.getContext('2d')!;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (page.render({ canvasContext: thumbCtx, viewport: thumbViewport } as any)).promise;
     const thumbnailUrl = thumbCanvas.toDataURL('image/jpeg', 0.7);
 
@@ -243,13 +240,11 @@ export function PdfToImageProvider({ children }: { children: React.ReactNode }) 
 
         try {
             const buffer = await readFileAsArrayBuffer(pdf);
-            const pdfjsLib = await import('pdfjs-dist');
-            pdfjsLib.GlobalWorkerOptions.workerSrc =
-                `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+            const pdfjsLib = await loadPdfjs();
 
             const doc = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
             const pageCount = doc.numPages;
-            doc.destroy();
+            void doc.cleanup();
 
             // Initialize page placeholders
             const pages: RenderedPage[] = Array.from({ length: pageCount }, (_, i) => ({
@@ -298,9 +293,7 @@ export function PdfToImageProvider({ children }: { children: React.ReactNode }) 
         });
 
         try {
-            const pdfjsLib = await import('pdfjs-dist');
-            pdfjsLib.GlobalWorkerOptions.workerSrc =
-                `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+            const pdfjsLib = await loadPdfjs();
 
             const doc = await pdfjsLib.getDocument({ data: file.arrayBuffer.slice(0) }).promise;
             const total = pages.length;
@@ -344,7 +337,7 @@ export function PdfToImageProvider({ children }: { children: React.ReactNode }) 
                 });
             }
 
-            doc.destroy();
+            void doc.cleanup();
 
             dispatch({
                 type: 'SET_PROGRESS',

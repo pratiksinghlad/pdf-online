@@ -3,7 +3,6 @@ import { RotateCcw, RotateCw, Trash2, CheckSquare, XSquare } from 'lucide-react'
 import { motion } from 'framer-motion';
 import { useOrganize } from '../context/OrganizeContext';
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const MotionBox: any = (motion as any)(Box);
 
 export function OrganizeToolbar() {

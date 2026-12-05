@@ -383,7 +383,7 @@ export function Navbar() {
               {...({
                 href: "https://github.com/pratiksinghlad/pdf-online",
                 target: "_blank",
-              } as any)} // eslint-disable-line @typescript-eslint/no-explicit-any
+              } as any)}
               display={{ base: "none", md: "flex" }}
               alignItems="center"
               justifyContent="center"
@@ -575,7 +575,7 @@ export function Navbar() {
                     href: "https://github.com/pratiksinghlad/pdf-online",
                     target: "_blank",
                     textDecoration: "none",
-                  } as any)} // eslint-disable-line @typescript-eslint/no-explicit-any
+                  } as any)}
                   mt="auto"
                   display="flex"
                   alignItems="center"

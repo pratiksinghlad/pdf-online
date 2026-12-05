@@ -1,7 +1,31 @@
 import { Box, Heading, Text, VStack, Container } from "@chakra-ui/react";
 import { DropZone, FileList, MergeButton } from "../components";
-import { MotionBox } from "../../../components";
+import { MotionBox, FeatureGrid } from "../../../components";
 import { PDFProvider } from "../../../context/PDFContext";
+const MERGE_FEATURES = [
+  {
+    emoji: "🔒",
+    bg: "green.100",
+    title: "100% Private",
+    description:
+      "All processing happens in your browser. Your files are never uploaded to any server.",
+  },
+  {
+    emoji: "⚡",
+    bg: "blue.100",
+    title: "Lightning Fast",
+    description:
+      "Uses Web Workers for background processing. No upload waiting time.",
+  },
+  {
+    emoji: "✨",
+    bg: "purple.100",
+    title: "Simple to Use",
+    description:
+      "Drag, drop, reorder, and merge. Works on desktop and mobile devices.",
+  },
+] as const;
+
 export function MergePageContent() {
   return (
     <Box minH="100vh" bg="white">
@@ -59,149 +83,8 @@ export function MergePageContent() {
         </VStack>
       </Container>
 
-      {/* Features Section */}
-      <Box bg="gray.50" py={{ base: 10, md: 16 }} mt={10}>
-        <Container maxW="1000px" px={{ base: 4, md: 6 }}>
-          <VStack gap={8}>
-            <Heading
-              as="h2"
-              fontSize={{ base: "xl", md: "2xl" }}
-              fontWeight="700"
-              color="gray.800"
-              textAlign="center"
-            >
-              Why Choose PDF online?
-            </Heading>
+      <FeatureGrid title="Why Choose PDF online?" features={MERGE_FEATURES} />
 
-            <Box
-              display="grid"
-              gridTemplateColumns={{ base: "1fr", md: "repeat(3, 1fr)" }}
-              gap={6}
-              w="100%"
-            >
-              {/* Privacy */}
-              <MotionBox
-                bg="white"
-                p={6}
-                borderRadius="xl"
-                border="1px solid"
-                borderColor="gray.100"
-                shadow="sm"
-                initial={{ opacity: 0, y: 20 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: 0.1 }}
-              >
-                <Box
-                  w={12}
-                  h={12}
-                  bg="green.100"
-                  borderRadius="xl"
-                  display="flex"
-                  alignItems="center"
-                  justifyContent="center"
-                  mb={4}
-                >
-                  <Text fontSize="2xl">🔒</Text>
-                </Box>
-                <Heading
-                  as="h3"
-                  fontSize="lg"
-                  fontWeight="600"
-                  color="gray.800"
-                  mb={2}
-                >
-                  100% Private
-                </Heading>
-                <Text fontSize="sm" color="gray.600">
-                  All processing happens in your browser. Your files are never
-                  uploaded to any server.
-                </Text>
-              </MotionBox>
-
-              {/* Fast */}
-              <MotionBox
-                bg="white"
-                p={6}
-                borderRadius="xl"
-                border="1px solid"
-                borderColor="gray.100"
-                shadow="sm"
-                initial={{ opacity: 0, y: 20 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: 0.2 }}
-              >
-                <Box
-                  w={12}
-                  h={12}
-                  bg="blue.100"
-                  borderRadius="xl"
-                  display="flex"
-                  alignItems="center"
-                  justifyContent="center"
-                  mb={4}
-                >
-                  <Text fontSize="2xl">⚡</Text>
-                </Box>
-                <Heading
-                  as="h3"
-                  fontSize="lg"
-                  fontWeight="600"
-                  color="gray.800"
-                  mb={2}
-                >
-                  Lightning Fast
-                </Heading>
-                <Text fontSize="sm" color="gray.600">
-                  Uses Web Workers for background processing. No upload waiting
-                  time.
-                </Text>
-              </MotionBox>
-
-              {/* Easy */}
-              <MotionBox
-                bg="white"
-                p={6}
-                borderRadius="xl"
-                border="1px solid"
-                borderColor="gray.100"
-                shadow="sm"
-                initial={{ opacity: 0, y: 20 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: 0.3 }}
-              >
-                <Box
-                  w={12}
-                  h={12}
-                  bg="purple.100"
-                  borderRadius="xl"
-                  display="flex"
-                  alignItems="center"
-                  justifyContent="center"
-                  mb={4}
-                >
-                  <Text fontSize="2xl">✨</Text>
-                </Box>
-                <Heading
-                  as="h3"
-                  fontSize="lg"
-                  fontWeight="600"
-                  color="gray.800"
-                  mb={2}
-                >
-                  Simple to Use
-                </Heading>
-                <Text fontSize="sm" color="gray.600">
-                  Drag, drop, reorder, and merge. Works on desktop and mobile
-                  devices.
-                </Text>
-              </MotionBox>
-            </Box>
-          </VStack>
-        </Container>
-      </Box>
     </Box>
   );
 }

@@ -11,9 +11,15 @@ import {
   Input,
 } from "@chakra-ui/react";
 import { motion } from "framer-motion";
+import { useId } from "react";
 import { useCompress } from "../../../context/CompressContext";
 import type { CompressionLevel } from "../../../types/compress";
-import { COMPRESSION_PROFILES } from "../../../services/compressionConfig";
+import {
+  COMPRESSION_PROFILES,
+  MIN_CUSTOM_DPI,
+  MAX_CUSTOM_DPI,
+  clampCustomDpi,
+} from "../../../services/compressionConfig";
 import { formatFileSize } from "../../../utils";
 
 const MotionBox = motion.create(Box);
@@ -53,6 +59,7 @@ export function CompressOptionsPanel() {
     compressPDFs,
     cancelCompression,
   } = useCompress();
+  const dpiLabelId = useId();
 
   const hasFiles = files.length > 0;
   const isCompressing =
@@ -176,26 +183,28 @@ export function CompressOptionsPanel() {
                     onClick={(e) => e.stopPropagation()} // Prevent setting level again
                   >
                     <HStack justify="space-between" mb={1}>
-                      <Text fontSize="xs" fontWeight="500" color="gray.600">
-                        Resolution (75-200 DPI)
+                      <Text id={dpiLabelId} fontSize="xs" fontWeight="500" color="gray.600">
+                        Resolution ({MIN_CUSTOM_DPI}–{MAX_CUSTOM_DPI} DPI)
                       </Text>
                       <HStack gap={1}>
                         <Input
                           size="xs"
-                          w="50px"
+                          w="4.5rem"
                           textAlign="center"
                           type="number"
+                          min={MIN_CUSTOM_DPI}
+                          max={MAX_CUSTOM_DPI}
+                          aria-labelledby={dpiLabelId}
                           value={options.customDpi || 150}
                           onChange={(e) => {
-                            const val = parseInt(e.target.value);
-                            if (!isNaN(val)) setCustomDpi(val);
+                            const val = Number.parseInt(e.target.value, 10);
+                            if (!Number.isNaN(val)) {
+                              setCustomDpi(Math.min(MAX_CUSTOM_DPI, val));
+                            }
                           }}
                           onBlur={(e) => {
-                            let val = parseInt(e.target.value);
-                            if (isNaN(val)) val = 150;
-                            if (val < 75) val = 75;
-                            if (val > 200) val = 200;
-                            setCustomDpi(val);
+                            const val = Number.parseInt(e.target.value, 10);
+                            setCustomDpi(clampCustomDpi(Number.isNaN(val) ? undefined : val));
                           }}
                         />
                         <Text fontSize="xs" fontWeight="700" color="blue.600">
@@ -230,19 +239,20 @@ export function CompressOptionsPanel() {
                       </HStack>
                     </HStack>
                     <Slider.Root
-                      min={75}
-                      max={200}
+                      min={MIN_CUSTOM_DPI}
+                      max={MAX_CUSTOM_DPI}
                       step={1}
-                      value={[options.customDpi || 150]}
-                      onValueChange={(details) =>
-                        setCustomDpi(details.value[0])
-                      }
+                      value={[clampCustomDpi(options.customDpi)]}
+                      onValueChange={(details) => {
+                        const next = details.value[0];
+                        if (next !== undefined) setCustomDpi(next);
+                      }}
                       colorPalette="blue"
                     >
                       <Slider.Track>
                         <Slider.Range />
                       </Slider.Track>
-                      <Slider.Thumb index={0} />
+                      <Slider.Thumb index={0} aria-label="Resolution in DPI" />
                     </Slider.Root>
                   </Box>
                 )}

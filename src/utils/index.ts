@@ -99,48 +99,6 @@ export function downloadBlob(data: ArrayBuffer | Blob, filename: string): void {
 }
 
 /**
- * Check browser capabilities
- */
-export function getBrowserCapabilities(): {
-    supportsOffscreenCanvas: boolean;
-    supportsTransferableObjects: boolean;
-    supportsWebWorkers: boolean;
-} {
-    return {
-        supportsOffscreenCanvas: typeof OffscreenCanvas !== 'undefined',
-        supportsTransferableObjects: typeof ArrayBuffer !== 'undefined',
-        supportsWebWorkers: typeof Worker !== 'undefined',
-    };
-}
-
-/**
- * Debounce function
- */
-export function debounce<T extends (...args: unknown[]) => unknown>(
-    func: T,
-    wait: number
-): (...args: Parameters<T>) => void {
-    let timeout: ReturnType<typeof setTimeout> | null = null;
-
-    return (...args: Parameters<T>) => {
-        if (timeout) clearTimeout(timeout);
-        timeout = setTimeout(() => func(...args), wait);
-    };
-}
-
-/**
- * Convert ArrayBuffer to base64
- */
-export function arrayBufferToBase64(buffer: ArrayBuffer): string {
-    let binary = '';
-    const bytes = new Uint8Array(buffer);
-    for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i]);
-    }
-    return window.btoa(binary);
-}
-
-/**
  * Read file as ArrayBuffer
  */
 export function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
