@@ -5,6 +5,7 @@
  */
 import { PDFDocument } from 'pdf-lib';
 import { MergeOrchestrator } from './processors/orchestrator';
+import { addImagePage, nativeImageLayout } from './imagePdfCore';
 
 interface MergeInput {
     files: {
@@ -86,6 +87,73 @@ self.onmessage = async (event: MessageEvent) => {
     }
 };
 
+async function appendInOrder(mergedPdf: PDFDocument, files: MergeInput['files']): Promise<string | null> {
+    const orchestrator = new MergeOrchestrator();
+    for (const source of files) {
+        const error = source.type === 'image'
+            ? await appendImage(mergedPdf, source.buffer, source.name)
+            : await appendNonImage(mergedPdf, orchestrator, source);
+        if (error) return error;
+    }
+    return null;
+}
+
+async function appendNonImage(
+    mergedPdf: PDFDocument,
+    orchestrator: MergeOrchestrator,
+    source: MergeInput['files'][number],
+): Promise<string | null> {
+    const [processed] = await orchestrator.processFiles([{
+        buffer: source.buffer,
+        name: source.name,
+        type: source.type,
+    }]);
+    if (!processed) return `Failed to process "${source.name}"`;
+    return embedPdfFile(mergedPdf, processed.buffer, processed.name);
+}
+
+async function appendImage(mergedPdf: PDFDocument, buffer: ArrayBuffer, name: string): Promise<string | null> {
+    try {
+        await addImagePage(mergedPdf, new Uint8Array(buffer), nativeImageLayout);
+        return null;
+    } catch (error) {
+        const reason = error instanceof Error ? error.message : 'Unknown error';
+        return `Failed to process "${name}": ${reason}`;
+    }
+}
+
+async function embedPdfFile(mergedPdf: PDFDocument, buffer: ArrayBuffer, name: string): Promise<string | null> {
+    try {
+        if (buffer.byteLength === 0) throw new Error('File buffer is empty');
+        const sourceDoc = await loadMergeSource(buffer, name);
+        const embeddedPages = await mergedPdf.embedPdf(sourceDoc, sourceDoc.getPageIndices());
+        for (const embeddedPage of embeddedPages) {
+            const page = mergedPdf.addPage([embeddedPage.width, embeddedPage.height]);
+            page.drawPage(embeddedPage, {
+                x: 0,
+                y: 0,
+                width: embeddedPage.width,
+                height: embeddedPage.height,
+            });
+        }
+        return null;
+    } catch (error) {
+        return error instanceof Error ? error.message : `Failed to process "${name}"`;
+    }
+}
+
+async function loadMergeSource(buffer: ArrayBuffer, name: string): Promise<PDFDocument> {
+    try {
+        return await PDFDocument.load(new Uint8Array(buffer));
+    } catch (loadError) {
+        const message = loadError instanceof Error ? loadError.message : String(loadError);
+        if (message.toLowerCase().includes('encrypted') || message.toLowerCase().includes('password')) {
+            throw new Error(`"${name}" is password protected. Please remove the password and try again.`);
+        }
+        throw new Error(`Failed to load "${name}". standard PDF library could not open it (Error: ${message})`);
+    }
+}
+
 /**
  * Merge multiple PDFs into one
  */
@@ -97,66 +165,9 @@ async function mergePDFs(input: MergeInput): Promise<MergeResult> {
     }
 
     try {
-        const orchestrator = new MergeOrchestrator();
-        console.log('Orchestrator pre-processing mixed files...');
-        const processedFiles = await orchestrator.processFiles(files);
-        
         const mergedPdf = await PDFDocument.create();
-
-        for (const file of processedFiles) {
-            console.log(`Worker processing standard PDF buffer for "${file.name}"...`);
-            try {
-                if (!file.buffer || file.buffer.byteLength === 0) {
-                    throw new Error('File buffer is empty');
-                }
-
-                // Load source PDF with robust handling
-                // We do NOT use ignoreEncryption: true as a fallback because it causes 
-                // "Unknown compression method" crashes when accessing encrypted streams.
-                let sourceDoc: PDFDocument;
-                try {
-                    sourceDoc = await PDFDocument.load(new Uint8Array(file.buffer));
-                } catch (loadError) {
-                    const msg = loadError instanceof Error ? loadError.message : String(loadError);
-
-                    // Check for encryption/password errors specifically
-                    if (msg.toLowerCase().includes('encrypted') || msg.toLowerCase().includes('password')) {
-                        console.error(`Encryption error for ${file.name}:`, msg);
-                        throw new Error(`"${file.name}" is password protected. Please remove the password and try again.`);
-                    }
-
-                    console.error(`Standard load failed for ${file.name}:`, msg);
-                    throw new Error(`Failed to load "${file.name}". standard PDF library could not open it (Error: ${msg})`);
-                }
-
-                const pageIndices = sourceDoc.getPageIndices();
-                console.log(`Embedding ${pageIndices.length} pages from "${file.name}"...`);
-
-                // Embed pages to avoid resource conflicts and ensure visual fidelity
-                const embeddedPages = await mergedPdf.embedPdf(sourceDoc, pageIndices);
-
-                for (let i = 0; i < embeddedPages.length; i++) {
-                    const embeddedPage = embeddedPages[i];
-                    // Create a new page with the same dimensions as the embedded page
-                    const newPage = mergedPdf.addPage([embeddedPage.width, embeddedPage.height]);
-
-                    // Draw the embedded page onto the new page
-                    newPage.drawPage(embeddedPage, {
-                        x: 0,
-                        y: 0,
-                        width: embeddedPage.width,
-                        height: embeddedPage.height,
-                    });
-                }
-            } catch (err) {
-                console.error(`Error with file ${file.name}:`, err);
-                // Propagate specific error message to the UI
-                return {
-                    success: false,
-                    error: err instanceof Error ? err.message : `Failed to process "${file.name}"`
-                };
-            }
-        }
+        const mergeError = await appendInOrder(mergedPdf, files);
+        if (mergeError) return { success: false, error: mergeError };
 
         // Save with compatibility options
         // Turning off object streams helps some viewers render correctly

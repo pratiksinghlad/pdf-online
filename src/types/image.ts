@@ -21,9 +21,11 @@ export interface ConvertProgress {
     message: string;
 }
 
+export type ImageOutputMode = 'original' | 'compressed';
+
 export interface ImageToPDFOptions {
     pageSize: 'A4' | 'Letter' | 'Original';
     orientation: 'auto' | 'portrait' | 'landscape';
-    margin: number; // in mm
-    imageQuality: number; // 0-1
+    margin: number;
+    outputMode: ImageOutputMode;
 }
