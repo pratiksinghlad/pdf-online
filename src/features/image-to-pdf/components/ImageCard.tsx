@@ -151,6 +151,9 @@ export function ImageCard({ file, index }: ImageCardProps) {
                                 w="100%"
                                 h="100%"
                                 objectFit="cover"
+                                loading={index > 3 ? 'lazy' : 'eager'}
+                                decoding="async"
+                                fetchPriority={index > 3 ? 'low' : 'auto'}
                             />
                         ) : (
                             <Flex w="100%" h="100%" align="center" justify="center" bg="gray.200">

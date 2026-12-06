@@ -72,13 +72,19 @@ self.onmessage = async (event: MessageEvent) => {
   const { id, type, payload } = event.data as {
     id: string;
     type: string;
-    payload: { buffer: ArrayBuffer; password?: string };
+    payload: { buffer?: ArrayBuffer; password?: string; blobs?: Blob[] };
   };
+
+  if (type === "merge") {
+    await mergePdfs(id, payload.blobs ?? []);
+    return;
+  }
 
   if (type !== "unlock") return;
 
   try {
     const { buffer, password } = payload;
+    if (!buffer) throw new Error("Missing PDF data");
     const qpdf = await getModule();
 
     const inputPath = "/input.pdf";
@@ -121,3 +127,68 @@ self.onmessage = async (event: MessageEvent) => {
     self.postMessage({ id, result: { success: false, error: message } });
   }
 };
+
+async function mergePdfs(id: string, blobs: Blob[]): Promise<void> {
+  const paths: string[] = [];
+  try {
+    if (blobs.length === 0) throw new Error("No files to merge");
+    const qpdf = await getModule();
+    for (let index = 0; index < blobs.length; index += 1) {
+      const path = `/in-${index}.pdf`;
+      const blob = blobs[index];
+      if (!blob) throw new Error(`File ${index + 1} is missing`);
+      qpdf.FS.writeFile(path, new Uint8Array(await blob.arrayBuffer()));
+      paths.push(path);
+    }
+    const outputPath = "/merged.pdf";
+    await runQpdf(qpdf, ["--empty", "--pages", ...paths.flatMap((path) => [path, "1-z"]), "--", outputPath]);
+    const output = qpdf.FS.readFile(outputPath);
+    unlinkAll(qpdf, [...paths, outputPath]);
+    const data = detachBytes(output);
+    self.postMessage({ id, result: { success: true, data } }, { transfer: [data] });
+  } catch (err: unknown) {
+    try {
+      const qpdf = await getModule();
+      unlinkAll(qpdf, paths);
+    } catch { /* module may have failed to start */ }
+    const message = err instanceof Error ? err.message : "Could not merge these PDFs";
+    self.postMessage({ id, result: { success: false, error: message } });
+  }
+}
+
+async function runQpdf(qpdf: QpdfModuleFull, args: string[]): Promise<void> {
+  try {
+    const code = qpdf.callMain(args);
+    if (typeof code === "number" && code !== 0 && code !== 3) throw new Error(`Could not merge these PDFs (${code})`);
+  } catch (error) {
+    const code = statusOf(error);
+    if (code === 0 || code === 3) return;
+    if (error instanceof Error) throw error;
+    throw new Error("Could not merge these PDFs");
+  }
+}
+
+function statusOf(error: unknown): number | null {
+  if (!error || typeof error !== "object" || !("status" in error)) return null;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" ? status : null;
+}
+
+function unlinkAll(qpdf: QpdfModuleFull, paths: string[]): void {
+  for (const path of paths) {
+    try { qpdf.FS.unlink(path); } catch { /* already gone */ }
+  }
+}
+
+function detachBytes(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.buffer instanceof ArrayBuffer
+    && bytes.byteOffset === 0
+    && bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return bytes.buffer;
+  }
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(bytes);
+  return copy;
+}

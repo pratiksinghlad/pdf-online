@@ -19,6 +19,8 @@ test.describe('PDF Online Navigation and Basic UI Tests', () => {
     
     const header = page.getByRole('heading', { name: /Images to PDF/i });
     await expect(header).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Original', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'Compress', exact: true })).toHaveAttribute('aria-pressed', 'false');
   });
 
   test('should navigate to Compress PDF page via navbar', async ({ page }) => {
@@ -86,6 +88,34 @@ test.describe('PDF Online Navigation and Basic UI Tests', () => {
     
     const header = page.getByRole('heading', { name: /PDF to Image/i });
     await expect(header).toBeVisible();
+  });
+
+  test('converts an image to one PDF at original quality', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto('image-to-pdf');
+    await page.getByRole('button', { name: /Drop image files here/i }).locator('input[type="file"]').setInputFiles('tests/fixtures/tiny.jpg');
+    await expect(page.getByRole('img', { name: 'Preview of tiny.jpg' })).toBeVisible();
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Convert 1 Image to PDF' }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/^images_to_pdf_.*\.pdf$/);
+    expect(errors).toEqual([]);
+  });
+
+  test('compress option also downloads one PDF', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto('image-to-pdf');
+    await page.getByRole('button', { name: /Drop image files here/i }).locator('input[type="file"]').setInputFiles('tests/fixtures/tiny.jpg');
+    await expect(page.getByRole('img', { name: 'Preview of tiny.jpg' })).toBeVisible();
+    await page.getByRole('button', { name: 'Compress', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Compress', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Convert 1 Image to PDF' }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/^images_to_pdf_.*\.pdf$/);
+    expect(errors).toEqual([]);
   });
 
   test('custom compression accepts up to 500 DPI', async ({ page }) => {

@@ -1,5 +1,5 @@
 import { Box, Heading, Text, VStack, Container } from '@chakra-ui/react';
-import { ImageDropZone, ImageFileList, ConvertButton } from '../components';
+import { ImageDropZone, ImageFileList, ImageQualityChoice, ConvertButton } from '../components';
 import { MotionBox, FeatureGrid, RelatedTools } from '../../../components';
 import { ImageToPDFProvider } from '../../../context/ImageToPDFContext';
 
@@ -98,6 +98,7 @@ function ImageToPDFPageContent() {
             <Container maxW="800px" px={{ base: 4, md: 6 }} py={{ base: 6, md: 10 }}>
                 <VStack gap={{ base: 6, md: 10 }} align="stretch">
                     <ImageFileList />
+                    <ImageQualityChoice />
                     <ConvertButton />
                 </VStack>
             </Container>

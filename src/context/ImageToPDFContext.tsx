@@ -1,23 +1,14 @@
-import React, { createContext, useContext, useReducer, useCallback, useEffect } from 'react';
+import React, { createContext, useContext, useReducer, useCallback, useEffect, useRef } from 'react';
 import type { ImageFileInfo, ConvertProgress, ImageToPDFOptions } from '../types/image';
-import { generateId, formatFileSize, downloadBlob } from '../utils';
-import { jsPDF } from 'jspdf';
+import { generateId, downloadBlob } from '../utils';
+import { isAcceptedImageFile } from '../utils/imageFiles';
+import { readImageListFacts, thumbEdgeSize, type ImageListFacts } from '../utils/imageSize';
+import { yieldToMain } from '../utils/yieldToMain';
+import { requestPreview, stopPreviewWorker } from '../workers/imagePreviewQueue';
+import { runImagePdfJob } from '../workers/runImagePdfJob';
+import ImageToPdfWorker from '../workers/imageToPdf.worker?worker';
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-
-/**
- * File extensions that indicate HEIC/HEIF format.
- * Browsers report these as "" or "image/heic" / "image/heif" inconsistently,
- * so we also check the filename extension as a fallback.
- */
-const HEIC_EXTENSIONS = new Set(['.heic', '.heif']);
-
-// ---------------------------------------------------------------------------
-// State, Actions, Types
-// ---------------------------------------------------------------------------
+const LARGE_FILE = 8 * 1024 * 1024;
 
 interface ImageToPDFState {
     files: ImageFileInfo[];
@@ -43,7 +34,7 @@ const defaultOptions: ImageToPDFOptions = {
     pageSize: 'A4',
     orientation: 'auto',
     margin: 10,
-    imageQuality: 0.92,
+    outputMode: 'original',
 };
 
 const initialState: ImageToPDFState = {
@@ -54,32 +45,23 @@ const initialState: ImageToPDFState = {
     error: null,
 };
 
-// ---------------------------------------------------------------------------
-// Reducer
-// ---------------------------------------------------------------------------
-
 function imageToPDFReducer(state: ImageToPDFState, action: ImageToPDFAction): ImageToPDFState {
     switch (action.type) {
         case 'ADD_FILES':
             return { ...state, files: [...state.files, ...action.payload], error: null };
         case 'REMOVE_FILE':
-            return { ...state, files: state.files.filter((f) => f.id !== action.payload) };
+            return { ...state, files: state.files.filter((file) => file.id !== action.payload) };
         case 'UPDATE_FILE':
             return {
                 ...state,
-                files: state.files.map((f) =>
-                    f.id === action.payload.id ? { ...f, ...action.payload.updates } : f
+                files: state.files.map((file) =>
+                    file.id === action.payload.id ? { ...file, ...action.payload.updates } : file
                 ),
             };
         case 'REORDER_FILES':
             return { ...state, files: action.payload };
-        case 'MOVE_FILE': {
-            const { fromIndex, toIndex } = action.payload;
-            const newFiles = [...state.files];
-            const [movedFile] = newFiles.splice(fromIndex, 1);
-            newFiles.splice(toIndex, 0, movedFile);
-            return { ...state, files: newFiles };
-        }
+        case 'MOVE_FILE':
+            return { ...state, files: moveItem(state.files, action.payload.fromIndex, action.payload.toIndex) };
         case 'CLEAR_FILES':
             return { ...state, files: [], convertProgress: initialState.convertProgress };
         case 'SET_CONVERT_PROGRESS':
@@ -95,9 +77,13 @@ function imageToPDFReducer(state: ImageToPDFState, action: ImageToPDFAction): Im
     }
 }
 
-// ---------------------------------------------------------------------------
-// Context interface
-// ---------------------------------------------------------------------------
+function moveItem(files: ImageFileInfo[], fromIndex: number, toIndex: number): ImageFileInfo[] {
+    const next = [...files];
+    const [moved] = next.splice(fromIndex, 1);
+    if (!moved) return files;
+    next.splice(toIndex, 0, moved);
+    return next;
+}
 
 interface ImageToPDFContextValue extends ImageToPDFState {
     addFiles: (files: File[]) => Promise<void>;
@@ -113,121 +99,59 @@ interface ImageToPDFContextValue extends ImageToPDFState {
 
 const ImageToPDFContext = createContext<ImageToPDFContextValue | null>(null);
 
-// ---------------------------------------------------------------------------
-// Image helpers
-// ---------------------------------------------------------------------------
-
-/** Returns true if the file appears to be HEIC/HEIF by MIME type or extension. */
-function isHeicFile(file: File): boolean {
-    if (file.type === 'image/heic' || file.type === 'image/heif') return true;
-    const ext = '.' + file.name.split('.').pop()?.toLowerCase();
-    return HEIC_EXTENSIONS.has(ext);
+function revokePreview(url: string | null): void {
+    if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
 }
 
-/**
- * Accepts ANY image file and resolves with a PNG data-URL suitable for jsPDF.
- *
- * Pipeline:
- *   HEIC/HEIF  → heic2any (Blob JPEG) → canvas → PNG data-URL
- *   Other      → FileReader (data-URL) → <img>   → canvas → PNG data-URL
- *
- * Using canvas as the final step guarantees a uniform PNG output regardless
- * of source format (TIFF, AVIF, SVG, BMP, WebP, etc.), so jsPDF never has
- * to deal with exotic MIME types.
- */
-async function normalizeImageToDataUrl(
-    file: File
-): Promise<{ dataUrl: string; width: number; height: number }> {
-    let sourceBlob: Blob = file;
-
-    // Step 1 — Convert HEIC/HEIF to JPEG blob first (heic2any is browser-only,
-    // but this feature is inherently browser-only anyway).
-    if (isHeicFile(file)) {
-        const heic2any = (await import('heic2any')).default;
-        const converted = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 });
-        sourceBlob = Array.isArray(converted) ? converted[0] : converted;
-    }
-
-    // Step 2 — Read blob as object-URL and draw onto a canvas to produce a
-    // normalised PNG data-URL.
-    const objectUrl = URL.createObjectURL(sourceBlob);
-    try {
-        const { dataUrl, width, height } = await drawImageToCanvas(objectUrl);
-        return { dataUrl, width, height };
-    } finally {
-        URL.revokeObjectURL(objectUrl);
-    }
-}
-
-/** Draws an image (by URL) to an offscreen canvas and returns a PNG data-URL. */
-function drawImageToCanvas(
-    src: string
-): Promise<{ dataUrl: string; width: number; height: number }> {
-    return new Promise((resolve, reject) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => {
-            const canvas = document.createElement('canvas');
-            canvas.width = img.naturalWidth;
-            canvas.height = img.naturalHeight;
-            const ctx = canvas.getContext('2d');
-            if (!ctx) {
-                reject(new Error('Canvas 2D context unavailable'));
-                return;
-            }
-            ctx.drawImage(img, 0, 0);
-            resolve({
-                dataUrl: canvas.toDataURL('image/png'),
-                width: img.naturalWidth,
-                height: img.naturalHeight,
-            });
-        };
-        img.onerror = () => reject(new Error('Failed to decode image'));
-        img.src = src;
-    });
-}
-
-/** Returns true for any file that is plausibly an image. */
-function isAcceptedImageFile(file: File): boolean {
-    // Accept by known MIME type
-    if (file.type.startsWith('image/')) return true;
-    // Accept HEIC/HEIF which may report an empty MIME type on some browsers
-    if (isHeicFile(file)) return true;
-    return false;
-}
-
-/** Produces a stable, timestamped PDF filename. */
 function generatePDFFilename(): string {
-    const ts = new Date()
-        .toISOString()
-        .replace(/[:-]/g, '')
-        .replace('T', '_')
-        .split('.')[0];
-    return `images_to_pdf_${ts}.pdf`;
+    const stamp = new Date().toISOString().replace(/[:-]/g, '').replace('T', '_').split('.')[0];
+    return `images_to_pdf_${stamp}.pdf`;
 }
 
-// ---------------------------------------------------------------------------
-// Provider
-// ---------------------------------------------------------------------------
+async function runPool<T>(items: readonly T[], limit: number, task: (item: T) => Promise<void>): Promise<void> {
+    if (items.length === 0) return;
+    let next = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const current = next;
+            next += 1;
+            const item = items[current];
+            if (item) await task(item);
+        }
+    });
+    await Promise.all(workers);
+}
 
 export function ImageToPDFProvider({ children }: { children: React.ReactNode }) {
+    const value = useImageToPdfState();
+    return <ImageToPDFContext.Provider value={value}>{children}</ImageToPDFContext.Provider>;
+}
+
+function useImageToPdfState(): ImageToPDFContextValue {
     const [state, dispatch] = useReducer(imageToPDFReducer, initialState);
-
-    // Revoke object-URLs when files are removed to prevent memory leaks.
+    const mountedRef = useRef(true);
+    const filesRef = useRef(state.files);
+    filesRef.current = state.files;
     useEffect(() => {
+        mountedRef.current = true;
         return () => {
-            state.files.forEach((f) => {
-                if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
-            });
+            mountedRef.current = false;
+            stopPreviewWorker();
+            for (const file of filesRef.current) revokePreview(file.previewUrl);
         };
-    }, [state.files]);
+    }, []);
+    const addFiles = useAddFiles(dispatch, mountedRef);
+    const fileActions = useFileActions(state.files, dispatch);
+    const convertToPDF = usePdfConvert(state, dispatch, fileActions.clearFiles);
+    const setOptions = useCallback((options: Partial<ImageToPDFOptions>) => {
+        dispatch({ type: 'SET_OPTIONS', payload: options });
+    }, []);
+    return { ...state, addFiles, ...fileActions, convertToPDF, setOptions };
+}
 
-    // -----------------------------------------------------------------------
-    // addFiles — accepts any image type including HEIC/HEIF
-    // -----------------------------------------------------------------------
-    const addFiles = useCallback(async (files: File[]) => {
+function useAddFiles(dispatch: React.Dispatch<ImageToPDFAction>, mountedRef: React.RefObject<boolean>) {
+    return useCallback(async (files: File[]) => {
         const validFiles = files.filter(isAcceptedImageFile);
-
         if (validFiles.length === 0) {
             dispatch({
                 type: 'SET_ERROR',
@@ -235,293 +159,216 @@ export function ImageToPDFProvider({ children }: { children: React.ReactNode }) 
             });
             return;
         }
-
-        // Create skeleton entries immediately so the UI feels responsive.
-        const newFiles: ImageFileInfo[] = validFiles.map((file) => ({
-            id: generateId(),
-            file,
-            name: file.name,
-            size: file.size,
-            width: 0,
-            height: 0,
-            thumbnailUrl: null,
-            // For HEIC, createObjectURL still gives a URL the browser uses as
-            // src for <video>; for previewing we'll replace it once decoded.
-            previewUrl: isHeicFile(file) ? null : URL.createObjectURL(file),
-            isLoading: true,
-            error: null,
-        }));
-
+        const newFiles = validFiles.map((file) => fileEntry(file));
         dispatch({ type: 'ADD_FILES', payload: newFiles });
-
-        // Process each file sequentially to avoid thrashing memory.
-        for (const fileInfo of newFiles) {
-            if (fileInfo.size > 50 * 1024 * 1024) {
-                dispatch({
-                    type: 'UPDATE_FILE',
-                    payload: {
-                        id: fileInfo.id,
-                        updates: {
-                            error: `Large file (${formatFileSize(fileInfo.size)}). Processing may be slow.`,
-                        },
-                    },
-                });
-            }
-
-            try {
-                const { dataUrl, width, height } = await normalizeImageToDataUrl(fileInfo.file);
-                dispatch({
-                    type: 'UPDATE_FILE',
-                    payload: {
-                        id: fileInfo.id,
-                        updates: {
-                            width,
-                            height,
-                            thumbnailUrl: dataUrl,
-                            previewUrl: fileInfo.previewUrl ?? dataUrl,
-                            isLoading: false,
-                            error: null,
-                        },
-                    },
-                });
-            } catch (err) {
-                console.error('Error processing image:', err);
-                dispatch({
-                    type: 'UPDATE_FILE',
-                    payload: {
-                        id: fileInfo.id,
-                        updates: {
-                            isLoading: false,
-                            error: err instanceof Error ? err.message : 'Failed to process image',
-                        },
-                    },
-                });
-            }
-        }
-    }, []);
-
-    // -----------------------------------------------------------------------
-    // File management
-    // -----------------------------------------------------------------------
-
-    const removeFile = useCallback(
-        (id: string) => {
-            const file = state.files.find((f) => f.id === id);
-            if (file?.previewUrl) URL.revokeObjectURL(file.previewUrl);
-            dispatch({ type: 'REMOVE_FILE', payload: id });
-        },
-        [state.files]
-    );
-
-    const reorderFiles = useCallback((files: ImageFileInfo[]) => {
-        dispatch({ type: 'REORDER_FILES', payload: files });
-    }, []);
-
-    const moveFile = useCallback((fromIndex: number, toIndex: number) => {
-        dispatch({ type: 'MOVE_FILE', payload: { fromIndex, toIndex } });
-    }, []);
-
-    const moveFileToTop = useCallback(
-        (id: string) => {
-            const index = state.files.findIndex((f) => f.id === id);
-            if (index > 0) dispatch({ type: 'MOVE_FILE', payload: { fromIndex: index, toIndex: 0 } });
-        },
-        [state.files]
-    );
-
-    const moveFileToBottom = useCallback(
-        (id: string) => {
-            const index = state.files.findIndex((f) => f.id === id);
-            if (index >= 0 && index < state.files.length - 1) {
-                dispatch({
-                    type: 'MOVE_FILE',
-                    payload: { fromIndex: index, toIndex: state.files.length - 1 },
-                });
-            }
-        },
-        [state.files]
-    );
-
-    const clearFiles = useCallback(() => {
-        state.files.forEach((f) => {
-            if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
-        });
-        dispatch({ type: 'CLEAR_FILES' });
-    }, [state.files]);
-
-    const setOptions = useCallback((options: Partial<ImageToPDFOptions>) => {
-        dispatch({ type: 'SET_OPTIONS', payload: options });
-    }, []);
-
-    // -----------------------------------------------------------------------
-    // convertToPDF
-    // -----------------------------------------------------------------------
-
-    const convertToPDF = useCallback(async () => {
-        if (state.files.length === 0) {
-            dispatch({ type: 'SET_ERROR', payload: 'No images to convert' });
-            return;
-        }
-
-        dispatch({
-            type: 'SET_CONVERT_PROGRESS',
-            payload: { status: 'loading', progress: 10, message: 'Preparing images…' },
-        });
-
-        try {
-            const { pageSize, orientation, margin } = state.options;
-
-            const pageSizes: Record<string, { width: number; height: number }> = {
-                A4: { width: 210, height: 297 },
-                Letter: { width: 215.9, height: 279.4 },
-                // 'Original' is resolved per-image from the actual image dimensions.
-                Original: { width: 210, height: 297 },
-            };
-
-            let pdf: jsPDF | null = null;
-            const totalFiles = state.files.length;
-
-            for (let i = 0; i < totalFiles; i++) {
-                const fileInfo = state.files[i];
-
-                dispatch({
-                    type: 'SET_CONVERT_PROGRESS',
-                    payload: {
-                        status: 'converting',
-                        progress: 10 + Math.round((i / totalFiles) * 80),
-                        message: `Processing image ${i + 1} of ${totalFiles}…`,
-                    },
-                });
-
-                // All images arrive as PNG data-URLs (already normalised), so we
-                // can always use the 'PNG' format with jsPDF—no format guessing.
-                const imageData = fileInfo.thumbnailUrl ?? fileInfo.previewUrl;
-                if (!imageData) continue;
-
-                // Recover actual pixel dimensions from the stored values.
-                const naturalWidth = fileInfo.width || 1;
-                const naturalHeight = fileInfo.height || 1;
-
-                // Determine page dimensions in mm.
-                let pageWidth: number;
-                let pageHeight: number;
-                let imgOrientation: 'portrait' | 'landscape';
-
-                if (pageSize === 'Original') {
-                    pageWidth = (naturalWidth / 96) * 25.4;
-                    pageHeight = (naturalHeight / 96) * 25.4;
-                    imgOrientation = pageWidth > pageHeight ? 'landscape' : 'portrait';
-                } else {
-                    const base = pageSizes[pageSize];
-                    const aspect = naturalWidth / naturalHeight;
-                    imgOrientation =
-                        orientation === 'auto'
-                            ? aspect > 1
-                                ? 'landscape'
-                                : 'portrait'
-                            : orientation;
-
-                    if (imgOrientation === 'landscape') {
-                        pageWidth = base.height;
-                        pageHeight = base.width;
-                    } else {
-                        pageWidth = base.width;
-                        pageHeight = base.height;
-                    }
-                }
-
-                if (i === 0) {
-                    pdf = new jsPDF({
-                        orientation: imgOrientation,
-                        unit: 'mm',
-                        format: [pageWidth, pageHeight],
-                    });
-                } else {
-                    pdf!.addPage([pageWidth, pageHeight], imgOrientation);
-                }
-
-                // Fit image within margins, preserving aspect ratio.
-                const availableWidth = pageWidth - 2 * margin;
-                const availableHeight = pageHeight - 2 * margin;
-                const imgAspect = naturalWidth / naturalHeight;
-                const areaAspect = availableWidth / availableHeight;
-
-                let drawWidth: number;
-                let drawHeight: number;
-
-                if (imgAspect > areaAspect) {
-                    drawWidth = availableWidth;
-                    drawHeight = availableWidth / imgAspect;
-                } else {
-                    drawHeight = availableHeight;
-                    drawWidth = availableHeight * imgAspect;
-                }
-
-                const x = margin + (availableWidth - drawWidth) / 2;
-                const y = margin + (availableHeight - drawHeight) / 2;
-
-                // All images are normalised to PNG by the pipeline above.
-                pdf!.addImage(imageData, 'PNG', x, y, drawWidth, drawHeight, undefined, 'MEDIUM');
-            }
-
-            dispatch({
-                type: 'SET_CONVERT_PROGRESS',
-                payload: { status: 'converting', progress: 95, message: 'Generating PDF…' },
-            });
-
-            const pdfBlob = pdf!.output('blob');
-            downloadBlob(pdfBlob, generatePDFFilename());
-
-            dispatch({
-                type: 'SET_CONVERT_PROGRESS',
-                payload: { status: 'complete', progress: 100, message: 'Download started!' },
-            });
-
-            setTimeout(() => {
-                clearFiles();
-                dispatch({ type: 'SET_CONVERT_PROGRESS', payload: initialState.convertProgress });
-            }, 3000);
-        } catch (err) {
-            console.error('Error converting to PDF:', err);
-            dispatch({
-                type: 'SET_CONVERT_PROGRESS',
-                payload: {
-                    status: 'error',
-                    progress: 0,
-                    message: err instanceof Error ? err.message : 'Failed to convert images to PDF',
-                },
-            });
-        }
-    }, [state.files, state.options, clearFiles]);
-
-    // -----------------------------------------------------------------------
-    // Context value
-    // -----------------------------------------------------------------------
-
-    const value: ImageToPDFContextValue = {
-        ...state,
-        addFiles,
-        removeFile,
-        reorderFiles,
-        moveFile,
-        moveFileToTop,
-        moveFileToBottom,
-        clearFiles,
-        convertToPDF,
-        setOptions,
-    };
-
-    return <ImageToPDFContext.Provider value={value}>{children}</ImageToPDFContext.Provider>;
+        await loadPreviews(newFiles, dispatch, mountedRef);
+    }, [dispatch, mountedRef]);
 }
 
-// ---------------------------------------------------------------------------
-// Custom hook
-// ---------------------------------------------------------------------------
+function useFileActions(files: ImageFileInfo[], dispatch: React.Dispatch<ImageToPDFAction>) {
+    const removeFile = useCallback((id: string) => {
+        revokePreview(files.find((item) => item.id === id)?.previewUrl ?? null);
+        dispatch({ type: 'REMOVE_FILE', payload: id });
+    }, [files, dispatch]);
+    const reorderFiles = useCallback((next: ImageFileInfo[]) => {
+        dispatch({ type: 'REORDER_FILES', payload: next });
+    }, [dispatch]);
+    const moveFile = useCallback((fromIndex: number, toIndex: number) => {
+        dispatch({ type: 'MOVE_FILE', payload: { fromIndex, toIndex } });
+    }, [dispatch]);
+    const moveFileToTop = useCallback((id: string) => {
+        const index = files.findIndex((file) => file.id === id);
+        if (index > 0) dispatch({ type: 'MOVE_FILE', payload: { fromIndex: index, toIndex: 0 } });
+    }, [files, dispatch]);
+    const moveFileToBottom = useCallback((id: string) => {
+        const index = files.findIndex((file) => file.id === id);
+        const last = files.length - 1;
+        if (index >= 0 && index < last) dispatch({ type: 'MOVE_FILE', payload: { fromIndex: index, toIndex: last } });
+    }, [files, dispatch]);
+    const clearFiles = useCallback(() => {
+        for (const file of files) revokePreview(file.previewUrl);
+        dispatch({ type: 'CLEAR_FILES' });
+    }, [files, dispatch]);
+    return { removeFile, reorderFiles, moveFile, moveFileToTop, moveFileToBottom, clearFiles };
+}
+
+function usePdfConvert(
+    state: ImageToPDFState,
+    dispatch: React.Dispatch<ImageToPDFAction>,
+    clearFiles: () => void,
+) {
+    const workerRef = useRef<Worker | null>(null);
+    const busyRef = useRef(false);
+    const failRef = useRef<((error: Error) => void) | null>(null);
+    useEffect(() => () => {
+        workerRef.current?.terminate();
+    }, []);
+    const ensureWorker = useCallback(
+        () => openWorker(workerRef, (error) => failRef.current?.(error)),
+        [],
+    );
+    return useCallback(
+        () => startConvert({ state, dispatch, clearFiles, ensureWorker, workerRef, busyRef, failRef }),
+        [state, dispatch, clearFiles, ensureWorker],
+    );
+}
+
+function fileEntry(file: File): ImageFileInfo {
+    return {
+        id: generateId(),
+        file,
+        name: file.name,
+        size: file.size,
+        width: 0,
+        height: 0,
+        thumbnailUrl: null,
+        previewUrl: null,
+        isLoading: true,
+        error: null,
+    };
+}
+
+async function loadPreviews(
+    files: ImageFileInfo[],
+    dispatch: React.Dispatch<ImageToPDFAction>,
+    mountedRef: React.RefObject<boolean>,
+): Promise<void> {
+    const limit = files.some((file) => file.size >= LARGE_FILE) ? 1 : 2;
+    await runPool(files, limit, (fileInfo) => loadPreview(fileInfo, dispatch, mountedRef));
+}
+
+async function loadPreview(
+    fileInfo: ImageFileInfo,
+    dispatch: React.Dispatch<ImageToPDFAction>,
+    mountedRef: React.RefObject<boolean>,
+): Promise<void> {
+    await yieldToMain();
+    if (!mountedRef.current) return;
+    try {
+        const facts = await readImageListFacts(fileInfo.file);
+        const previewUrl = await previewUrlFor(fileInfo.file, facts);
+        if (!mountedRef.current) {
+            revokePreview(previewUrl);
+            return;
+        }
+        dispatch({
+            type: 'UPDATE_FILE',
+            payload: {
+                id: fileInfo.id,
+                updates: {
+                    width: facts.width,
+                    height: facts.height,
+                    previewUrl,
+                    isLoading: false,
+                    error: null,
+                },
+            },
+        });
+    } catch {
+        if (!mountedRef.current) return;
+        dispatch({
+            type: 'UPDATE_FILE',
+            payload: { id: fileInfo.id, updates: { isLoading: false, error: null } },
+        });
+    }
+}
+
+async function previewUrlFor(file: Blob, facts: ImageListFacts): Promise<string | null> {
+    if (facts.thumbBytes) return urlFromThumb(facts.thumbBytes);
+    if (!facts.scaledPreview) return null;
+    const target = facts.width > 0 && facts.height > 0 ? thumbEdgeSize(facts.width, facts.height) : { width: 160, height: 0 };
+    const blob = await requestPreview(file, target.width, target.height);
+    return blob ? URL.createObjectURL(blob) : null;
+}
+
+function urlFromThumb(bytes: Uint8Array): string {
+    const copy = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(copy).set(bytes);
+    return URL.createObjectURL(new Blob([copy], { type: 'image/jpeg' }));
+}
+
+interface ConvertSession {
+    state: ImageToPDFState;
+    dispatch: React.Dispatch<ImageToPDFAction>;
+    clearFiles: () => void;
+    ensureWorker: () => Worker;
+    workerRef: React.RefObject<Worker | null>;
+    busyRef: React.RefObject<boolean>;
+    failRef: React.RefObject<((error: Error) => void) | null>;
+}
+
+async function startConvert(session: ConvertSession): Promise<void> {
+    const { state, dispatch, busyRef } = session;
+    if (state.files.length === 0 || busyRef.current) {
+        if (state.files.length === 0) dispatch({ type: 'SET_ERROR', payload: 'No images to convert' });
+        return;
+    }
+    busyRef.current = true;
+    dispatch({
+        type: 'SET_CONVERT_PROGRESS',
+        payload: { status: 'loading', progress: 4, message: 'Starting conversion…' },
+    });
+    try {
+        const blob = await runImagePdfJob({
+            worker: session.ensureWorker(),
+            files: state.files,
+            mode: state.options.outputMode,
+            pageSize: state.options.pageSize,
+            orientation: state.options.orientation,
+            marginMm: state.options.margin,
+            onProgress: (progress, message) => {
+                dispatch({ type: 'SET_CONVERT_PROGRESS', payload: { status: 'converting', progress, message } });
+            },
+            failRef: session.failRef,
+        });
+        finishConvert(blob, dispatch, session.clearFiles);
+    } catch (error) {
+        failConvert(error, session.workerRef, dispatch);
+    } finally {
+        busyRef.current = false;
+        session.failRef.current = null;
+    }
+}
+
+function openWorker(workerRef: React.RefObject<Worker | null>, fail: (error: Error) => void): Worker {
+    if (workerRef.current) return workerRef.current;
+    const worker = new ImageToPdfWorker();
+    worker.onerror = () => {
+        worker.terminate();
+        workerRef.current = null;
+        fail(new Error('Conversion stopped. Please try again.'));
+    };
+    workerRef.current = worker;
+    return worker;
+}
+
+function finishConvert(blob: Blob, dispatch: React.Dispatch<ImageToPDFAction>, clearFiles: () => void): void {
+    downloadBlob(blob, generatePDFFilename());
+    dispatch({
+        type: 'SET_CONVERT_PROGRESS',
+        payload: { status: 'complete', progress: 100, message: 'Download started!' },
+    });
+    window.setTimeout(() => {
+        clearFiles();
+        dispatch({ type: 'SET_CONVERT_PROGRESS', payload: initialState.convertProgress });
+    }, 3000);
+}
+
+function failConvert(
+    error: unknown,
+    workerRef: React.RefObject<Worker | null>,
+    dispatch: React.Dispatch<ImageToPDFAction>,
+): void {
+    const message = error instanceof Error ? error.message : 'Failed to convert images to PDF';
+    if (message.startsWith('Conversion took too long')) {
+        workerRef.current?.terminate();
+        workerRef.current = null;
+    }
+    dispatch({ type: 'SET_CONVERT_PROGRESS', payload: { status: 'error', progress: 0, message } });
+}
 
 export function useImageToPDF(): ImageToPDFContextValue {
     const context = useContext(ImageToPDFContext);
-    if (!context) {
-        throw new Error('useImageToPDF must be used within an ImageToPDFProvider');
-    }
+    if (!context) throw new Error('useImageToPDF must be used within an ImageToPDFProvider');
     return context;
 }

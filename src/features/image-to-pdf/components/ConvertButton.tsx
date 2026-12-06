@@ -39,7 +39,7 @@ export function ConvertButton() {
                         <Button
                             size="xl"
                             onClick={convertToPDF}
-                            disabled={isDisabled && !isError}
+                            disabled={(isDisabled || isConverting) && !isError}
                             bg={isDisabled ? 'gray.300' : `linear-gradient(135deg, ${getButtonColor()}.500 0%, ${getButtonColor()}.600 100%)`}
                             color="white"
                             px={12}
@@ -119,7 +119,7 @@ export function ConvertButton() {
                     <Button
                         size="lg"
                         onClick={convertToPDF}
-                        disabled={isDisabled && !isError}
+                        disabled={(isDisabled || isConverting) && !isError}
                         bg={isDisabled ? 'gray.300' : `linear-gradient(135deg, ${getButtonColor()}.500 0%, ${getButtonColor()}.600 100%)`}
                         color="white"
                         w="100%"
