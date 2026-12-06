@@ -97,9 +97,20 @@ async function compressWithGhostscript(
     } catch { /* ignore */ }
 
     sendProgress(95, 'Finalizing...');
-    const result = new ArrayBuffer(outputData.byteLength);
-    new Uint8Array(result).set(outputData);
-    return result;
+    return detachBytes(outputData);
+}
+
+function detachBytes(bytes: Uint8Array): ArrayBuffer {
+    if (
+        bytes.buffer instanceof ArrayBuffer
+        && bytes.byteOffset === 0
+        && bytes.byteLength === bytes.buffer.byteLength
+    ) {
+        return bytes.buffer;
+    }
+    const copy = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(copy).set(bytes);
+    return copy;
 }
 
 // ─── pdf-lib Fallback: Assemble pre-rendered JPEG pages ────────────────────

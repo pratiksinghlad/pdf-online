@@ -14,6 +14,8 @@ export interface PixelSize {
 
 export interface JpegInfo extends PixelSize {
     orientation: number;
+    components: number;
+    bits: number;
 }
 
 export function isJpeg(bytes: Uint8Array): boolean {
@@ -21,7 +23,7 @@ export function isJpeg(bytes: Uint8Array): boolean {
 }
 
 export function isPng(bytes: Uint8Array): boolean {
-    return bytes.length > 8
+    return bytes.length >= 8
         && bytes[0] === 0x89
         && bytes[1] === 0x50
         && bytes[2] === 0x4e
@@ -38,28 +40,11 @@ export function readJpegInfo(bytes: Uint8Array): JpegInfo | null {
     let offset = 2;
     let orientation = 1;
     while (offset + 3 < bytes.length) {
-        if (bytes[offset] !== 0xff) return null;
-        const marker = bytes[offset + 1] ?? 0;
-        if (marker === 0xff) {
-            offset += 1;
-            continue;
-        }
-        if (isStandaloneMarker(marker)) {
-            if (marker === 0xd9) return null;
-            offset += 2;
-            continue;
-        }
-        const segmentLength = readUint16(bytes, offset + 2);
-        if (segmentLength < 2 || offset + 2 + segmentLength > bytes.length) return null;
-        if (marker === 0xe1) {
-            orientation = readExifOrientation(bytes, offset + 4, segmentLength - 2) ?? orientation;
-        }
-        if (isStartOfFrame(marker)) {
-            const height = readUint16(bytes, offset + 5);
-            const width = readUint16(bytes, offset + 7);
-            if (width > 0 && height > 0) return { width, height, orientation };
-        }
-        offset += 2 + segmentLength;
+        const step = nextSegment(bytes, offset);
+        if (!step || step.marker === 0xd9) return null;
+        if (step.marker === 0xe1) orientation = readExifOrientation(bytes, step.start, step.length) ?? orientation;
+        if (isStartOfFrame(step.marker)) return frameInfo(bytes, step, orientation);
+        offset = step.next;
     }
     return null;
 }
@@ -82,36 +67,194 @@ export function readWebpSize(bytes: Uint8Array): PixelSize | null {
     return null;
 }
 
-export async function readImageSize(file: Blob): Promise<PixelSize | null> {
-    const head = new Uint8Array(await file.slice(0, HEADER_BYTES).arrayBuffer());
-    const jpeg = readJpegInfo(head);
-    if (jpeg) return displaySize(jpeg.width, jpeg.height, jpeg.orientation);
-    return readPngSize(head) ?? readWebpSize(head);
+const QUICK_HEADER = 256 * 1024;
+const JPEG_HEADER_LIMIT = 8 * 1024 * 1024;
+const PREVIEW_BITMAP_LIMIT = 16 * 1024 * 1024;
+const THUMB_BYTE_LIMIT = 512 * 1024;
+const EXIF_THUMB_OFFSET = 0x0201;
+const EXIF_THUMB_LENGTH = 0x0202;
+const PROBE_SIZES = [QUICK_HEADER, HEADER_BYTES, JPEG_HEADER_LIMIT] as const;
+
+export interface ImageListFacts {
+    width: number;
+    height: number;
+    thumbBytes: Uint8Array | null;
+    scaledPreview: boolean;
 }
 
-/** Small preview so the file list does not decode every photo at full resolution. */
-export async function makeThumbnailUrl(file: Blob): Promise<string | null> {
-    try {
-        const bitmap = await createImageBitmap(file, {
-            resizeWidth: THUMB_EDGE,
-            resizeQuality: 'low',
-            imageOrientation: 'from-image',
-        });
-        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-        const context = canvas.getContext('2d', { alpha: false });
-        if (!context) {
-            bitmap.close();
-            return null;
+export async function readImageHeader(file: Blob, maxBytes: number): Promise<Uint8Array> {
+    const size = Math.min(Math.max(0, file.size), maxBytes);
+    if (size === 0) return new Uint8Array();
+    return new Uint8Array(await file.slice(0, size).arrayBuffer());
+}
+
+/** Dimensions from the file header. Huge files are not decoded just to show a row. */
+export async function readImageListFacts(file: Blob): Promise<ImageListFacts> {
+    for (const size of PROBE_SIZES) {
+        const head = await readImageHeader(file, size);
+        const done = head.length >= file.size || size === JPEG_HEADER_LIMIT;
+        const facts = describeHeader(file, head, done);
+        if (facts) return facts;
+    }
+    return emptyFacts(file);
+}
+
+export function thumbEdgeSize(width: number, height: number): PixelSize {
+    const longest = Math.max(width, height, 1);
+    if (longest <= THUMB_EDGE) return { width: Math.max(1, width), height: Math.max(1, height) };
+    const scale = THUMB_EDGE / longest;
+    return {
+        width: Math.max(1, Math.round(width * scale)),
+        height: Math.max(1, Math.round(height * scale)),
+    };
+}
+
+export function readJpegThumbnail(bytes: Uint8Array): Uint8Array | null {
+    if (!isJpeg(bytes)) return null;
+    let offset = 2;
+    while (offset + 3 < bytes.length) {
+        const step = nextSegment(bytes, offset);
+        if (!step || step.marker === 0xd9 || isStartOfFrame(step.marker)) return null;
+        if (step.marker === 0xe1) {
+            const thumb = thumbnailFromExif(bytes, step.start, step.length);
+            if (thumb) return thumb;
         }
-        context.fillStyle = '#ffffff';
-        context.fillRect(0, 0, bitmap.width, bitmap.height);
-        context.drawImage(bitmap, 0, 0);
-        bitmap.close();
-        const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.7 });
-        return URL.createObjectURL(blob);
+        offset = step.next;
+    }
+    return null;
+}
+
+interface JpegStep {
+    next: number;
+    marker: number;
+    start: number;
+    length: number;
+}
+
+function nextSegment(bytes: Uint8Array, offset: number): JpegStep | null {
+    if (bytes[offset] !== 0xff) return null;
+    let cursor = offset;
+    let marker = bytes[cursor + 1] ?? 0;
+    while (marker === 0xff && cursor + 3 < bytes.length) {
+        cursor += 1;
+        marker = bytes[cursor + 1] ?? 0;
+    }
+    if (isStandaloneMarker(marker)) return { next: cursor + 2, marker, start: cursor, length: 0 };
+    const segmentLength = readUint16(bytes, cursor + 2);
+    if (segmentLength < 2 || cursor + 2 + segmentLength > bytes.length) return null;
+    return { next: cursor + 2 + segmentLength, marker, start: cursor + 4, length: segmentLength - 2 };
+}
+
+function frameInfo(bytes: Uint8Array, step: JpegStep, orientation: number): JpegInfo | null {
+    if (step.length < 6) return null;
+    const width = readUint16(bytes, step.start + 3);
+    const height = readUint16(bytes, step.start + 1);
+    if (width < 1 || height < 1) return null;
+    return {
+        width,
+        height,
+        orientation,
+        bits: bytes[step.start] ?? 0,
+        components: bytes[step.start + 5] ?? 0,
+    };
+}
+
+function describeHeader(file: Blob, head: Uint8Array, done: boolean): ImageListFacts | null {
+    if (isJpeg(head)) return describeJpeg(file, head, done);
+    if (isPng(head)) return describeSized(file, readPngSize(head), done);
+    if (isWebpFile(head)) return describeSized(file, readWebpSize(head), done);
+    return rasterFacts(file, null);
+}
+
+function describeJpeg(file: Blob, head: Uint8Array, done: boolean): ImageListFacts | null {
+    const info = readJpegInfo(head);
+    if (!info && !done && head.length < file.size) return null;
+    if (!info) return emptyFacts(file);
+    const visual = displaySize(info.width, info.height, info.orientation);
+    return {
+        width: visual.width,
+        height: visual.height,
+        thumbBytes: readJpegThumbnail(head),
+        scaledPreview: file.size <= PREVIEW_BITMAP_LIMIT,
+    };
+}
+
+function describeSized(file: Blob, size: PixelSize | null, done: boolean): ImageListFacts | null {
+    if (!size && !done) return null;
+    return rasterFacts(file, size);
+}
+
+function rasterFacts(file: Blob, size: PixelSize | null): ImageListFacts {
+    return {
+        width: size?.width ?? 0,
+        height: size?.height ?? 0,
+        thumbBytes: null,
+        scaledPreview: file.size <= PREVIEW_BITMAP_LIMIT,
+    };
+}
+
+function emptyFacts(file: Blob): ImageListFacts {
+    return rasterFacts(file, null);
+}
+
+function isWebpFile(bytes: Uint8Array): boolean {
+    return bytes.length >= 12 && readFourCc(bytes, 0) === 'RIFF' && readFourCc(bytes, 8) === 'WEBP';
+}
+
+function thumbnailFromExif(bytes: Uint8Array, start: number, length: number): Uint8Array | null {
+    try {
+        if (length < 16 || !isExifHeader(bytes, start)) return null;
+        return sliceThumbnail(bytes, start + 6, length - 6);
     } catch {
         return null;
     }
+}
+
+function sliceThumbnail(bytes: Uint8Array, tiff: number, length: number): Uint8Array | null {
+    const view = new DataView(bytes.buffer, bytes.byteOffset + tiff, length);
+    const little = view.getUint16(0) === 0x4949;
+    if (!little && view.getUint16(0) !== 0x4d4d) return null;
+    if (view.getUint16(2, little) !== 42) return null;
+    const ifd0 = view.getUint32(4, little);
+    const next = ifdLink(view, little, ifd0);
+    const tags = (next === null ? null : readThumbTags(view, little, next)) ?? readThumbTags(view, little, ifd0);
+    if (!tags) return null;
+    return copyThumb(bytes, tiff, tags.offset, tags.length);
+}
+
+function ifdLink(view: DataView, little: boolean, ifd: number): number | null {
+    if (ifd < 0 || ifd + 2 > view.byteLength) return null;
+    const count = view.getUint16(ifd, little);
+    if (count > 200) return null;
+    const nextAt = ifd + 2 + count * 12;
+    if (nextAt + 4 > view.byteLength) return null;
+    const next = view.getUint32(nextAt, little);
+    return next > 0 ? next : null;
+}
+
+function readThumbTags(view: DataView, little: boolean, ifd: number): { offset: number; length: number } | null {
+    if (ifd < 0 || ifd + 2 > view.byteLength) return null;
+    const count = view.getUint16(ifd, little);
+    if (count > 200) return null;
+    let offset = 0;
+    let length = 0;
+    for (let index = 0; index < count; index += 1) {
+        const entry = ifd + 2 + index * 12;
+        if (entry + 12 > view.byteLength) return null;
+        const tag = view.getUint16(entry, little);
+        const value = view.getUint32(entry + 8, little);
+        if (tag === EXIF_THUMB_OFFSET) offset = value;
+        if (tag === EXIF_THUMB_LENGTH) length = value;
+    }
+    if (offset === 0 || length < 4 || length > THUMB_BYTE_LIMIT) return null;
+    return { offset, length };
+}
+
+function copyThumb(bytes: Uint8Array, tiff: number, offset: number, length: number): Uint8Array | null {
+    const start = tiff + offset;
+    if (start < 0 || start + length > bytes.length) return null;
+    if (bytes[start] !== 0xff || bytes[start + 1] !== 0xd8) return null;
+    return bytes.slice(start, start + length);
 }
 
 function isStandaloneMarker(marker: number): boolean {

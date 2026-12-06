@@ -1,91 +1,153 @@
-import { PDFDocument } from 'pdf-lib';
-import { addImagePage, type ImagePdfLayout } from './imagePdfCore';
+import { PdfAssembler } from './pdfAssembler';
+import { prepareImage } from './prepareImage';
+import type { ImagePdfLayout } from './imageLayout';
 
-interface WorkerFile {
-    blob: Blob;
+interface Session {
+    id: string;
+    total: number;
+    received: number;
+    layout: ImagePdfLayout;
+    assembler: PdfAssembler;
 }
 
-interface WorkerRequest {
+interface StartMessage {
+    type: 'start';
     id: string;
+    total: number;
     mode: ImagePdfLayout['mode'];
     pageSize: ImagePdfLayout['pageSize'];
     orientation: ImagePdfLayout['orientation'];
     marginMm: number;
-    files: WorkerFile[];
+}
+
+interface PageMessage {
+    type: 'page';
+    id: string;
+    blob: Blob;
+}
+
+interface FinishMessage {
+    type: 'finish';
+    id: string;
 }
 
 const workerScope = self as unknown as {
     onmessage: ((event: MessageEvent) => void) | null;
-    postMessage(message: unknown, transfer?: Transferable[]): void;
+    postMessage(message: unknown): void;
 };
 
+let active: Session | null = null;
+let queue: Promise<void> = Promise.resolve();
+
 workerScope.onmessage = (event: MessageEvent) => {
-    void handleRequest(event.data);
+    queue = queue.then(() => handleRequest(event.data)).catch(() => undefined);
 };
 
 async function handleRequest(data: unknown): Promise<void> {
-    const request = readRequest(data);
-    if (!request) {
-        workerScope.postMessage({ id: '', type: 'error', message: 'Invalid conversion request' });
+    const message = readMessage(data);
+    if (!message) {
+        postError('', 'Invalid conversion request');
         return;
     }
-    try {
-        const buffer = await buildPdf(request);
-        workerScope.postMessage({ id: request.id, type: 'done', buffer }, [buffer]);
-    } catch (error) {
-        const message = error instanceof Error ? error.message : 'Could not build the PDF';
-        workerScope.postMessage({ id: request.id, type: 'error', message });
+    if (message.type === 'start') {
+        startJob(message);
+        return;
     }
+    if (message.type === 'page') {
+        await addPage(message);
+        return;
+    }
+    finishJob(message.id);
 }
 
-async function buildPdf(request: WorkerRequest): Promise<ArrayBuffer> {
-    const pdf = await PDFDocument.create();
-    const layout: ImagePdfLayout = {
-        mode: request.mode,
-        pageSize: request.pageSize,
-        orientation: request.orientation,
-        marginMm: request.marginMm,
+function startJob(message: StartMessage): void {
+    active = {
+        id: message.id,
+        total: message.total,
+        received: 0,
+        layout: {
+            mode: message.mode,
+            pageSize: message.pageSize,
+            orientation: message.orientation,
+            marginMm: message.marginMm,
+        },
+        assembler: new PdfAssembler(),
     };
-    for (let index = 0; index < request.files.length; index += 1) {
-        const file = request.files[index];
-        if (!file) throw new Error(`Image ${index + 1} is missing`);
-        postProgress(request.id, index, request.files.length);
-        const bytes = new Uint8Array(await file.blob.arrayBuffer());
-        try {
-            await addImagePage(pdf, bytes, layout);
-        } catch (error) {
-            const reason = error instanceof Error ? error.message : 'Unknown error';
-            throw new Error(`Could not add image ${index + 1}: ${reason}`);
-        }
+    post({ id: message.id, type: 'ack' });
+}
+
+async function addPage(message: PageMessage): Promise<void> {
+    const job = active;
+    if (!job || job.id !== message.id) return;
+    postProgress(job, false);
+    try {
+        const prepared = await prepareImage(message.blob, job.layout.mode);
+        job.assembler.addPage(prepared, job.layout);
+        job.received += 1;
+        post({ id: job.id, type: 'ack' });
+    } catch (error) {
+        active = null;
+        const reason = error instanceof Error ? error.message : 'Unknown error';
+        postError(job.id, `Could not add image ${job.received + 1}: ${reason}`);
     }
-    postProgress(request.id, request.files.length, request.files.length);
-    const saved = await pdf.save();
-    return saved.buffer.slice(saved.byteOffset, saved.byteOffset + saved.byteLength) as ArrayBuffer;
 }
 
-function postProgress(id: string, done: number, total: number): void {
-    const writing = done >= total;
-    const progress = writing ? 92 : 8 + Math.round((done / total) * 80);
-    const message = writing ? 'Writing PDF…' : `Adding image ${done + 1} of ${total}…`;
-    workerScope.postMessage({ id, type: 'progress', progress, message });
+function finishJob(id: string): void {
+    const job = active;
+    if (!job || job.id !== id) return;
+    if (job.received !== job.total) {
+        active = null;
+        postError(id, 'Could not build the PDF');
+        return;
+    }
+    postProgress(job, true);
+    const blob = job.assembler.finish();
+    active = null;
+    post({ id, type: 'done', blob });
 }
 
-function readRequest(data: unknown): WorkerRequest | null {
+function postProgress(job: Session, writing: boolean): void {
+    const progress = writing ? 96 : 8 + Math.round((job.received / job.total) * 84);
+    const message = writing ? 'Writing PDF…' : `Adding image ${job.received + 1} of ${job.total}…`;
+    post({ id: job.id, type: 'progress', progress, message });
+}
+
+function postError(id: string, message: string): void {
+    post({ id, type: 'error', message });
+}
+
+function post(message: unknown): void {
+    workerScope.postMessage(message);
+}
+
+function readMessage(data: unknown): StartMessage | PageMessage | FinishMessage | null {
     if (!data || typeof data !== 'object') return null;
     const record = data as Record<string, unknown>;
-    if (typeof record.id !== 'string' || !Array.isArray(record.files) || record.files.length === 0) return null;
-    const mode = record.mode === 'compressed' ? 'compressed' : 'original';
-    const pageSize = readPageSize(record.pageSize);
-    const orientation = readOrientation(record.orientation);
-    const marginMm = typeof record.marginMm === 'number' && Number.isFinite(record.marginMm) ? record.marginMm : 0;
-    const files: WorkerFile[] = [];
-    for (const item of record.files) {
-        if (!item || typeof item !== 'object' || !('blob' in item)) return null;
-        const blob = (item as { blob?: unknown }).blob;
-        if (!(blob instanceof Blob)) return null;
-        files.push({ blob });
-    }
-    return { id: record.id, mode, pageSize, orientation, marginMm, files };
+    if (typeof record.id !== 'string' || typeof record.type !== 'string') return null;
+    if (record.type === 'finish') return { type: 'finish', id: record.id };
+    if (record.type === 'page') return readPage(record);
+    if (record.type === 'start') return readStart(record);
+    return null;
+}
+
+function readPage(record: Record<string, unknown>): PageMessage | null {
+    if (!(record.blob instanceof Blob) || typeof record.id !== 'string') return null;
+    return { type: 'page', id: record.id, blob: record.blob };
+}
+
+function readStart(record: Record<string, unknown>): StartMessage | null {
+    const id = record.id;
+    const total = record.total;
+    if (typeof id !== 'string' || typeof total !== 'number' || total < 1 || !Number.isFinite(total)) return null;
+    return {
+        type: 'start',
+        id,
+        total,
+        mode: record.mode === 'compressed' ? 'compressed' : 'original',
+        pageSize: readPageSize(record.pageSize),
+        orientation: readOrientation(record.orientation),
+        marginMm: readMargin(record.marginMm),
+    };
 }
 
 function readPageSize(value: unknown): ImagePdfLayout['pageSize'] {
@@ -96,4 +158,9 @@ function readPageSize(value: unknown): ImagePdfLayout['pageSize'] {
 function readOrientation(value: unknown): ImagePdfLayout['orientation'] {
     if (value === 'portrait' || value === 'landscape' || value === 'auto') return value;
     return 'auto';
+}
+
+function readMargin(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+    return value;
 }

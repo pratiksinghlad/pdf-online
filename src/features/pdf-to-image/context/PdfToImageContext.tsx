@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useReducer, useCallback } from 'react';
-import { generateId, readFileAsArrayBuffer, isValidPDF, downloadBlob } from '../../../utils';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { generateId, isValidPDF, downloadBlob } from '../../../utils';
+import { yieldToMain } from '../../../utils/yieldToMain';
 import { loadPdfjs } from '../../../utils/pdfjs';
 
 // ---------------------------------------------------------------------------
@@ -170,45 +172,73 @@ function getMimeType(format: ImageFormat): string {
     return `image/${format}`;
 }
 
-/** Render a single PDF page to a Blob at the given scale + format. */
-async function renderPageToBlob(
-    pdfDoc: any,
-    pageNumber: number,
-    scale: number,
-    format: ImageFormat,
-    jpegQuality: number,
-): Promise<{ blob: Blob; width: number; height: number; thumbnailUrl: string }> {
-    const page = await pdfDoc.getPage(pageNumber);
-    const baseViewport = page.getViewport({ scale: 1 });
-    const viewport = page.getViewport({ scale });
+interface PageRender {
+    doc: PDFDocumentProxy;
+    pageNumber: number;
+    scale: number;
+    format: ImageFormat;
+    jpegQuality: number;
+    canvas: HTMLCanvasElement;
+}
 
-    const canvas = document.createElement('canvas');
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    const ctx = canvas.getContext('2d')!;
+/** One render per page. The thumbnail is a shrink of that same canvas. */
+async function renderPageToBlob(request: PageRender): Promise<{ blob: Blob; width: number; height: number; thumbnailUrl: string }> {
+    const page = await request.doc.getPage(request.pageNumber);
+    try {
+        const base = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: request.scale });
+        request.canvas.width = Math.max(1, Math.floor(viewport.width));
+        request.canvas.height = Math.max(1, Math.floor(viewport.height));
+        const context = request.canvas.getContext('2d');
+        if (!context) throw new Error('Canvas is not available in this browser');
+        await page.render({ canvasContext: context, viewport, canvas: request.canvas }).promise;
+        const blob = await canvasToBlob(request.canvas, request.format, request.jpegQuality);
+        return {
+            blob,
+            width: viewport.width,
+            height: viewport.height,
+            thumbnailUrl: shrinkThumbnail(request.canvas, base.height),
+        };
+    } finally {
+        page.cleanup();
+    }
+}
 
-    await (page.render({ canvasContext: ctx, viewport } as any)).promise;
+async function countPdfPages(file: Blob): Promise<number> {
+    const url = URL.createObjectURL(file);
+    try {
+        const pdfjs = await loadPdfjs();
+        const task = pdfjs.getDocument({ url });
+        const doc = await task.promise;
+        const count = doc.numPages;
+        await doc.cleanup();
+        await task.destroy();
+        return count;
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
 
-    // Full-size blob
-    const blob = await new Promise<Blob>((resolve, reject) => {
+function canvasToBlob(canvas: HTMLCanvasElement, format: ImageFormat, jpegQuality: number): Promise<Blob> {
+    return new Promise((resolve, reject) => {
         canvas.toBlob(
-            (b) => (b ? resolve(b) : reject(new Error('Canvas toBlob failed'))),
+            (blob) => (blob ? resolve(blob) : reject(new Error('Could not encode this page'))),
             getMimeType(format),
             format === 'jpeg' ? jpegQuality : undefined,
         );
     });
+}
 
-    // Thumbnail (max 200px tall)
-    const thumbScale = Math.min(200 / baseViewport.height, 1);
-    const thumbViewport = page.getViewport({ scale: thumbScale });
-    const thumbCanvas = document.createElement('canvas');
-    thumbCanvas.width = thumbViewport.width;
-    thumbCanvas.height = thumbViewport.height;
-    const thumbCtx = thumbCanvas.getContext('2d')!;
-    await (page.render({ canvasContext: thumbCtx, viewport: thumbViewport } as any)).promise;
-    const thumbnailUrl = thumbCanvas.toDataURL('image/jpeg', 0.7);
-
-    return { blob, width: viewport.width, height: viewport.height, thumbnailUrl };
+function shrinkThumbnail(source: HTMLCanvasElement, pageHeight: number): string {
+    const thumbHeight = Math.max(1, Math.round(Math.min(200, pageHeight)));
+    const thumbWidth = Math.max(1, Math.round(source.width * (thumbHeight / source.height)));
+    const thumb = document.createElement('canvas');
+    thumb.width = thumbWidth;
+    thumb.height = thumbHeight;
+    const context = thumb.getContext('2d');
+    if (!context) return '';
+    context.drawImage(source, 0, 0, thumbWidth, thumbHeight);
+    return thumb.toDataURL('image/jpeg', 0.7);
 }
 
 // ---------------------------------------------------------------------------
@@ -239,12 +269,7 @@ export function PdfToImageProvider({ children }: { children: React.ReactNode }) 
         dispatch({ type: 'SET_PROGRESS', payload: INITIAL_PROGRESS });
 
         try {
-            const buffer = await readFileAsArrayBuffer(pdf);
-            const pdfjsLib = await loadPdfjs();
-
-            const doc = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
-            const pageCount = doc.numPages;
-            void doc.cleanup();
+            const pageCount = await countPdfPages(pdf);
 
             // Initialize page placeholders
             const pages: RenderedPage[] = Array.from({ length: pageCount }, (_, i) => ({
@@ -260,7 +285,7 @@ export function PdfToImageProvider({ children }: { children: React.ReactNode }) 
             dispatch({ type: 'SET_PAGES', payload: pages });
             dispatch({
                 type: 'UPDATE_FILE',
-                payload: { pageCount, isLoading: false, arrayBuffer: buffer },
+                payload: { pageCount, isLoading: false, arrayBuffer: null },
             });
         } catch (err) {
             dispatch({
@@ -284,7 +309,7 @@ export function PdfToImageProvider({ children }: { children: React.ReactNode }) 
     // -- Render all pages to images --
     const renderPages = useCallback(async () => {
         const { file, pages, options } = state;
-        if (!file?.arrayBuffer || pages.length === 0) return;
+        if (!file || pages.length === 0) return;
 
         dispatch({ type: 'SET_RENDERING', payload: true });
         dispatch({
@@ -294,50 +319,51 @@ export function PdfToImageProvider({ children }: { children: React.ReactNode }) 
 
         try {
             const pdfjsLib = await loadPdfjs();
-
-            const doc = await pdfjsLib.getDocument({ data: file.arrayBuffer.slice(0) }).promise;
-            const total = pages.length;
-
-            // Render in batches of 3 for responsiveness
-            const BATCH = 3;
-            for (let batchStart = 0; batchStart < total; batchStart += BATCH) {
-                const batchEnd = Math.min(batchStart + BATCH, total);
-                const promises = [];
-
-                for (let i = batchStart; i < batchEnd; i++) {
-                    const page = pages[i];
-                    promises.push(
-                        renderPageToBlob(
-                            doc,
-                            page.pageIndex + 1,
-                            options.scale,
-                            options.format,
-                            options.jpegQuality,
-                        ).then(({ blob, width, height, thumbnailUrl }) => {
-                            dispatch({
-                                type: 'UPDATE_PAGE',
-                                payload: {
-                                    id: page.id,
-                                    data: { imageBlob: blob, width, height, thumbnailUrl },
-                                },
-                            });
-                        })
-                    );
+            const url = URL.createObjectURL(file.file);
+            const task = pdfjsLib.getDocument({ url });
+            const doc = await task.promise;
+            const canvas = document.createElement('canvas');
+            try {
+                for (let index = 0; index < pages.length; index += 1) {
+                    const page = pages[index];
+                    if (!page) continue;
+                    const rendered = await renderPageToBlob({
+                        doc,
+                        pageNumber: page.pageIndex + 1,
+                        scale: options.scale,
+                        format: options.format,
+                        jpegQuality: options.jpegQuality,
+                        canvas,
+                    });
+                    dispatch({
+                        type: 'UPDATE_PAGE',
+                        payload: {
+                            id: page.id,
+                            data: {
+                                imageBlob: rendered.blob,
+                                width: rendered.width,
+                                height: rendered.height,
+                                thumbnailUrl: rendered.thumbnailUrl,
+                            },
+                        },
+                    });
+                    dispatch({
+                        type: 'SET_PROGRESS',
+                        payload: {
+                            status: 'rendering',
+                            progress: Math.round(((index + 1) / pages.length) * 100),
+                            message: `Rendered ${index + 1} of ${pages.length} pages`,
+                        },
+                    });
+                    await yieldToMain();
                 }
-
-                await Promise.all(promises);
-                const pct = Math.round(((batchEnd) / total) * 100);
-                dispatch({
-                    type: 'SET_PROGRESS',
-                    payload: {
-                        status: 'rendering',
-                        progress: pct,
-                        message: `Rendered ${batchEnd} of ${total} pages`,
-                    },
-                });
+            } finally {
+                canvas.width = 0;
+                canvas.height = 0;
+                await doc.cleanup();
+                await task.destroy();
+                URL.revokeObjectURL(url);
             }
-
-            void doc.cleanup();
 
             dispatch({
                 type: 'SET_PROGRESS',
@@ -421,7 +447,7 @@ export function PdfToImageProvider({ children }: { children: React.ReactNode }) 
             }
 
             const blob = await zip.generateAsync(
-                { type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } },
+                { type: 'blob', compression: 'STORE' },
                 (meta) => {
                     dispatch({
                         type: 'SET_PROGRESS',
@@ -479,7 +505,7 @@ export function PdfToImageProvider({ children }: { children: React.ReactNode }) 
             }
 
             const blob = await zip.generateAsync(
-                { type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } },
+                { type: 'blob', compression: 'STORE' },
                 (meta) => {
                     dispatch({
                         type: 'SET_PROGRESS',

@@ -14,17 +14,16 @@ import type {
 } from "../types/compress";
 import {
   generateId,
-  readFileAsArrayBuffer,
   isValidPDF,
   downloadBlob,
-  formatFileSize,
 } from "../utils";
 import {
   getCompressionService,
   type CompressionService,
 } from "../services/compressionService";
 import { clampCustomDpi } from "../services/compressionConfig";
-import { loadPdfjs } from "../utils/pdfjs";
+import { readPdfPreview } from "../utils/pdfPreview";
+import { yieldToMain } from "../utils/yieldToMain";
 
 // State interface
 interface CompressState {
@@ -190,33 +189,6 @@ export function CompressProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const inspectPdf = useCallback(async (buffer: ArrayBuffer) => {
-    try {
-      const pdfjsLib = await loadPdfjs();
-      const pdf = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
-      const pageCount = pdf.numPages;
-      const page = await pdf.getPage(1);
-      const originalViewport = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: 96 / originalViewport.height });
-      const canvas = document.createElement("canvas");
-      const context = canvas.getContext("2d");
-      if (!context) {
-        void pdf.cleanup();
-        return { pageCount, thumbnailUrl: null };
-      }
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      await page.render({ canvasContext: context, viewport, canvas }).promise;
-      const thumbnailUrl = canvas.toDataURL("image/jpeg", 0.7);
-      void pdf.cleanup();
-      return { pageCount, thumbnailUrl };
-    } catch (error) {
-      console.error("Failed to inspect PDF", error);
-      return { pageCount: 0, thumbnailUrl: null };
-    }
-  }, []);
-
-  // Add files
   const addFiles = useCallback(
     async (files: File[]) => {
       const validFiles = files.filter(isValidPDF);
@@ -249,32 +221,19 @@ export function CompressProvider({ children }: { children: React.ReactNode }) {
       dispatch({ type: "ADD_FILES", payload: newFiles });
 
       for (const fileInfo of newFiles) {
+        await yieldToMain();
         try {
-          if (fileInfo.originalSize > 50 * 1024 * 1024) {
-            dispatch({
-              type: "UPDATE_FILE",
-              payload: {
-                id: fileInfo.id,
-                updates: {
-                  error: `Large file (${formatFileSize(fileInfo.originalSize)}). Processing may be slow.`,
-                },
-              },
-            });
-          }
-
-          const buffer = await readFileAsArrayBuffer(fileInfo.file);
-          const { pageCount, thumbnailUrl } = await inspectPdf(buffer);
-
+          const preview = await readPdfPreview(fileInfo.file);
           dispatch({
             type: "UPDATE_FILE",
             payload: {
               id: fileInfo.id,
               updates: {
-                pageCount,
-                thumbnailUrl,
+                pageCount: preview.pageCount,
+                thumbnailUrl: preview.thumbnailUrl,
                 isLoading: false,
-                arrayBuffer: buffer,
-                error: pageCount === 0 ? "Failed to read PDF" : null,
+                arrayBuffer: null,
+                error: preview.pageCount === 0 ? "Failed to read PDF" : null,
               },
             },
           });
@@ -296,7 +255,7 @@ export function CompressProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [inspectPdf],
+    [],
   );
 
   // Remove file
@@ -434,8 +393,7 @@ export function CompressProvider({ children }: { children: React.ReactNode }) {
         });
 
         try {
-          const buffer =
-            file.arrayBuffer || (await readFileAsArrayBuffer(file.file));
+          const buffer = await file.file.arrayBuffer();
 
           // Use the CompressionService (runs in Web Worker)
           const result = await service.compressFile(
@@ -469,9 +427,8 @@ export function CompressProvider({ children }: { children: React.ReactNode }) {
 
             // If compressed is larger than original, keep the original
             if (compressedSize >= originalSize) {
-              console.log(`File bloated: ${file.name}. Original: ${originalSize}, Compressed: ${compressedSize}. Keeping original.`);
               compressedSize = originalSize;
-              finalBuffer = buffer;
+              finalBuffer = await file.file.arrayBuffer();
               finalRatio = 0;
             }
 

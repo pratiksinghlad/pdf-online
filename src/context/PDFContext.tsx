@@ -14,10 +14,11 @@ import {
   getFileCategory,
   downloadBlob,
   generateMergedFilename,
-  formatFileSize,
 } from "../utils";
 import PDFWorker from "../workers/pdfWorker?worker";
-import { loadPdfjs } from "../utils/pdfjs";
+import { mergeWithQpdf } from "../workers/qpdfMergeClient";
+import { readPdfPreview } from "../utils/pdfPreview";
+import { yieldToMain } from "../utils/yieldToMain";
 
 // State interface
 interface PDFState {
@@ -108,6 +109,71 @@ interface PDFContextValue extends PDFState {
 
 const PDFContext = createContext<PDFContextValue | null>(null);
 
+async function describeMergeFile(file: File, type: "pdf" | "image" | "text"): Promise<{ pageCount: number; thumbnailUrl: string | null }> {
+  if (type === "image") return { pageCount: 1, thumbnailUrl: URL.createObjectURL(file) };
+  if (type === "text") return { pageCount: 1, thumbnailUrl: textThumbnail() };
+  try {
+    return await readPdfPreview(file);
+  } catch {
+    return { pageCount: 0, thumbnailUrl: null };
+  }
+}
+
+function textThumbnail(): string | null {
+  const canvas = document.createElement("canvas");
+  canvas.width = 96;
+  canvas.height = 136;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.fillStyle = "#f8f9fa";
+  context.fillRect(0, 0, 96, 136);
+  context.strokeStyle = "#dee2e6";
+  context.strokeRect(0, 0, 96, 136);
+  context.fillStyle = "#495057";
+  context.font = "bold 16px Arial";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText("TXT", 48, 68);
+  return canvas.toDataURL("image/png");
+}
+
+async function mergePdfFiles(
+  files: PDFFileInfo[],
+  dispatch: React.Dispatch<PDFAction>,
+  clearFiles: () => void,
+  abortRef: React.RefObject<boolean>,
+): Promise<void> {
+  dispatch({
+    type: "SET_MERGE_PROGRESS",
+    payload: { status: "merging", progress: 30, message: "Merging PDFs..." },
+  });
+  try {
+    const data = await mergeWithQpdf(files.map((file) => file.file));
+    if (abortRef.current) {
+      dispatch({ type: "SET_MERGE_PROGRESS", payload: initialState.mergeProgress });
+      return;
+    }
+    downloadBlob(data, generateMergedFilename());
+    dispatch({
+      type: "SET_MERGE_PROGRESS",
+      payload: { status: "complete", progress: 100, message: "Download starting..." },
+    });
+    window.setTimeout(() => {
+      clearFiles();
+      dispatch({ type: "SET_MERGE_PROGRESS", payload: initialState.mergeProgress });
+    }, 3000);
+  } catch (error) {
+    dispatch({
+      type: "SET_MERGE_PROGRESS",
+      payload: {
+        status: "error",
+        progress: 0,
+        message: error instanceof Error ? error.message : "Failed to merge PDFs",
+      },
+    });
+  }
+}
+
 // Provider component
 export function PDFProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(pdfReducer, initialState);
@@ -136,200 +202,58 @@ export function PDFProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Generate thumbnail using pdfjs-dist (lazy loaded) or custom logic
-  const generateThumbnail = useCallback(
-    async (
-      buffer: ArrayBuffer,
-      file?: File,
-      type?: string,
-    ): Promise<string | null> => {
+  const addFiles = useCallback(async (files: File[]) => {
+    const validFiles = files.filter(isMergeableFile);
+    if (validFiles.length === 0) {
+      dispatch({ type: "SET_ERROR", payload: "Please select valid PDF files" });
+      return;
+    }
+
+    const newFiles: PDFFileInfo[] = validFiles.map((file) => ({
+      id: generateId(),
+      file,
+      name: file.name,
+      size: file.size,
+      pageCount: 0,
+      thumbnailUrl: null,
+      isLoading: true,
+      error: null,
+      arrayBuffer: null,
+      type: getFileCategory(file) as "pdf" | "image" | "text",
+    }));
+    dispatch({ type: "ADD_FILES", payload: newFiles });
+
+    for (const fileInfo of newFiles) {
+      await yieldToMain();
       try {
-        if (type === "image" && file) {
-          return URL.createObjectURL(file);
-        }
-        if (type === "text") {
-          const canvas = document.createElement("canvas");
-          canvas.width = 96;
-          canvas.height = 136;
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.fillStyle = "#f8f9fa";
-            ctx.fillRect(0, 0, 96, 136);
-            ctx.strokeStyle = "#dee2e6";
-            ctx.strokeRect(0, 0, 96, 136);
-            ctx.fillStyle = "#495057";
-            ctx.font = "bold 16px Arial";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillText("TXT", 48, 68);
-            return canvas.toDataURL("image/png");
-          }
-          return null;
-        }
-        const pdfjsLib = await loadPdfjs();
-
-        const loadingTask = pdfjsLib.getDocument({ data: buffer.slice(0) });
-        const pdf = await loadingTask.promise;
-        const page = await pdf.getPage(1);
-
-        // Low-res thumbnail for list view (96px height)
-        const originalViewport = page.getViewport({ scale: 1 });
-        const scale = 96 / originalViewport.height;
-        const viewport = page.getViewport({ scale });
-
-        const canvas = document.createElement("canvas");
-        const context = canvas.getContext("2d");
-        if (!context) return null;
-
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-
-        await page.render({
-          canvasContext: context,
-          viewport,
-        } as any).promise;
-
-        const thumbnailUrl = canvas.toDataURL("image/jpeg", 0.7);
-
-        // Cleanup
-        void pdf.cleanup();
-
-        return thumbnailUrl;
-      } catch (error) {
-        console.error("Failed to generate thumbnail:", error);
-        // Don't fail the whole file add if thumbnail fails
-        return null;
-      }
-    },
-    [],
-  );
-
-  // Get page count using worker
-  const getPageCount = useCallback(
-    async (buffer: ArrayBuffer, type?: string): Promise<number> => {
-      return new Promise((resolve) => {
-        if (!workerRef.current) {
-          console.warn("Worker not available for getPageCount");
-          resolve(0);
-          return;
-        }
-
-        const id = generateId();
-        const bufferToTransfer = buffer.slice(0);
-
-        const handler = (event: MessageEvent) => {
-          if (event.data.id === id) {
-            workerRef.current?.removeEventListener("message", handler);
-            resolve(
-              event.data.result.success ? event.data.result.pageCount : 0,
-            );
-          }
-        };
-
-        workerRef.current.addEventListener("message", handler);
-        workerRef.current.postMessage(
-          {
-            type: "getPageCount",
-            payload: { buffer: bufferToTransfer, type },
-            id,
-          },
-          [bufferToTransfer],
-        );
-
-        // Timeout for page count
-        setTimeout(() => {
-          workerRef.current?.removeEventListener("message", handler);
-          resolve(0);
-        }, 10000);
-      });
-    },
-    [],
-  );
-
-  // Add files
-  const addFiles = useCallback(
-    async (files: File[]) => {
-      const validFiles = files.filter(isMergeableFile);
-
-      if (validFiles.length === 0) {
+        const described = await describeMergeFile(fileInfo.file, fileInfo.type ?? "pdf");
         dispatch({
-          type: "SET_ERROR",
-          payload: "Please select valid PDF files",
+          type: "UPDATE_FILE",
+          payload: {
+            id: fileInfo.id,
+            updates: {
+              pageCount: described.pageCount,
+              thumbnailUrl: described.thumbnailUrl,
+              isLoading: false,
+              arrayBuffer: null,
+              error: described.pageCount === 0 ? "Failed to read PDF" : null,
+            },
+          },
         });
-        return;
-      }
-
-      // Create initial file entries with loading state
-      const newFiles: PDFFileInfo[] = validFiles.map((file) => ({
-        id: generateId(),
-        file,
-        name: file.name,
-        size: file.size,
-        pageCount: 0,
-        thumbnailUrl: null,
-        isLoading: true,
-        error: null,
-        arrayBuffer: null,
-        type: getFileCategory(file) as "pdf" | "image" | "text",
-      }));
-
-      dispatch({ type: "ADD_FILES", payload: newFiles });
-
-      // Process each file
-      for (const fileInfo of newFiles) {
-        try {
-          // Check file size (warn for files > 50MB)
-          if (fileInfo.size > 50 * 1024 * 1024) {
-            dispatch({
-              type: "UPDATE_FILE",
-              payload: {
-                id: fileInfo.id,
-                updates: {
-                  error: `Large file (${formatFileSize(fileInfo.size)}). Processing may be slow.`,
-                },
-              },
-            });
-          }
-
-          const buffer = await readFileAsArrayBuffer(fileInfo.file);
-          const [pageCount, thumbnailUrl] = await Promise.all([
-            getPageCount(buffer, fileInfo.type),
-            generateThumbnail(buffer, fileInfo.file, fileInfo.type),
-          ]);
-
-          dispatch({
-            type: "UPDATE_FILE",
-            payload: {
-              id: fileInfo.id,
-              updates: {
-                pageCount,
-                thumbnailUrl,
-                isLoading: false,
-                arrayBuffer: buffer,
-                error: pageCount === 0 ? "Failed to read PDF" : null,
-              },
+      } catch (error) {
+        dispatch({
+          type: "UPDATE_FILE",
+          payload: {
+            id: fileInfo.id,
+            updates: {
+              isLoading: false,
+              error: error instanceof Error ? error.message : "Failed to process file",
             },
-          });
-        } catch (error) {
-          console.error("Error processing file:", error);
-          dispatch({
-            type: "UPDATE_FILE",
-            payload: {
-              id: fileInfo.id,
-              updates: {
-                isLoading: false,
-                error:
-                  error instanceof Error
-                    ? error.message
-                    : "Failed to process file",
-              },
-            },
-          });
-        }
+          },
+        });
       }
-    },
-    [generateThumbnail, getPageCount],
-  );
+    }
+  }, []);
 
   // Remove file
   const removeFile = useCallback(
@@ -407,6 +331,10 @@ export function PDFProvider({ children }: { children: React.ReactNode }) {
     }
 
     mergeAbortRef.current = false;
+    if (state.files.every((file) => (file.type ?? "pdf") === "pdf")) {
+      await mergePdfFiles(state.files, dispatch, clearFiles, mergeAbortRef);
+      return;
+    }
     dispatch({
       type: "SET_MERGE_PROGRESS",
       payload: {

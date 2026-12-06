@@ -6,8 +6,10 @@
  */
 import type { CompressionLevel, CompressWorkerResponse } from '../types/compress';
 import { generateId } from '../utils';
+import { yieldToMain } from '../utils/yieldToMain';
 import { loadPdfjs } from '../utils/pdfjs';
 import { getCanvasFallbackConfig } from './compressionConfig';
+import { PdfAssembler } from '../workers/pdfAssembler';
 
 export interface CompressResult {
     success: true;
@@ -26,13 +28,15 @@ export type CompressOutcome = CompressResult | CompressError;
 
 export type CompressionProgressCallback = (progress: number, message: string) => void;
 
-const RENDER_CONCURRENCY = 2;
+const RENDER_CONCURRENCY = 1;
 const MAX_CANVAS_EDGE = 8192;
 
 interface RenderedPage {
-    jpeg: ArrayBuffer;
-    width: number;
-    height: number;
+    jpeg: Blob;
+    pixelWidth: number;
+    pixelHeight: number;
+    pageWidth: number;
+    pageHeight: number;
 }
 
 interface CanvasConfig {
@@ -90,33 +94,41 @@ function fitScale(width: number, height: number, scale: number): number {
     return MAX_CANVAS_EDGE / Math.max(width, height);
 }
 
-async function canvasToJpeg(canvas: HTMLCanvasElement, quality: number): Promise<ArrayBuffer> {
+async function canvasToJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
     const blob = await new Promise<Blob | null>((resolve) => {
         canvas.toBlob((value) => resolve(value), 'image/jpeg', quality);
     });
     if (!blob) throw new Error('Could not encode the page as JPEG');
-    return blob.arrayBuffer();
+    return blob;
 }
 
-async function encodePage(pdf: PdfDocument, pageNum: number, config: CanvasConfig): Promise<RenderedPage> {
+async function encodePage(
+    pdf: PdfDocument,
+    pageNum: number,
+    config: CanvasConfig,
+    canvas: HTMLCanvasElement,
+): Promise<RenderedPage> {
     const page = await pdf.getPage(pageNum);
     const original = page.getViewport({ scale: 1 });
     const viewport = page.getViewport({
         scale: fitScale(original.width, original.height, config.scale),
     });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.floor(viewport.width);
-    canvas.height = Math.floor(viewport.height);
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('Canvas rendering is not available in this browser');
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvasContext: context, viewport, canvas }).promise;
     const jpeg = await canvasToJpeg(canvas, config.quality);
-    canvas.width = 0;
-    canvas.height = 0;
     page.cleanup();
-    return { jpeg, width: original.width, height: original.height };
+    return {
+        jpeg,
+        pixelWidth: canvas.width,
+        pixelHeight: canvas.height,
+        pageWidth: original.width,
+        pageHeight: original.height,
+    };
 }
 
 async function renderAllPages(
@@ -126,12 +138,13 @@ async function renderAllPages(
 ): Promise<RenderedPage[]> {
     const pdfjs = await loadPdfjs();
     const pdf = (await pdfjs.getDocument({
-        data: buffer.slice(0),
+        data: buffer,
         disableAutoFetch: true,
         disableStream: true,
     }).promise) as unknown as PdfDocument;
     const total = pdf.numPages;
     const pages: RenderedPage[] = new Array(total);
+    const canvas = document.createElement('canvas');
     let next = 1;
     let done = 0;
 
@@ -139,9 +152,10 @@ async function renderAllPages(
         while (next <= total) {
             const pageNum = next;
             next += 1;
-            pages[pageNum - 1] = await encodePage(pdf, pageNum, config);
+            pages[pageNum - 1] = await encodePage(pdf, pageNum, config, canvas);
             done += 1;
             onProgress?.(5 + Math.round((done / total) * 80), `Rendering page ${done}/${total}...`);
+            await yieldToMain();
         }
     };
 
@@ -149,9 +163,23 @@ async function renderAllPages(
         const workers = Math.min(RENDER_CONCURRENCY, Math.max(total, 1));
         await Promise.all(Array.from({ length: workers }, () => run()));
     } finally {
+        canvas.width = 0;
+        canvas.height = 0;
         await pdf.cleanup();
     }
     return pages;
+}
+
+function assembleRenderedPages(pages: RenderedPage[]): Blob {
+    const assembler = new PdfAssembler();
+    for (const page of pages) {
+        assembler.addFilledJpeg(
+            page.jpeg,
+            { width: page.pixelWidth, height: page.pixelHeight },
+            { width: page.pageWidth, height: page.pageHeight },
+        );
+    }
+    return assembler.finish();
 }
 
 export class CompressionService {
@@ -231,14 +259,13 @@ export class CompressionService {
                 return;
             }
 
-            const bufferCopy = buffer.slice(0);
             this.worker?.postMessage(
                 {
                     type: 'compress',
                     id,
-                    payload: { buffer: bufferCopy, profile: level, removeMetadata, customDpi: request.customDpi },
+                    payload: { buffer, profile: level, removeMetadata, customDpi: request.customDpi },
                 },
-                [bufferCopy],
+                [buffer],
             );
         });
     }
@@ -299,20 +326,18 @@ export class CompressionService {
             if (!this.pendingCallbacks.has(request.id) || !this.worker) return;
 
             request.onProgress?.(88, 'Assembling compressed PDF...');
-            const jpegPages = pages.map((page) => page.jpeg);
-            this.worker.postMessage(
-                {
-                    type: 'compress-assembled',
-                    id: request.id,
-                    payload: {
-                        jpegPages,
-                        pageDimensions: pages.map((page) => ({ width: page.width, height: page.height })),
-                        removeMetadata: request.removeMetadata,
-                        originalSize: request.buffer.byteLength,
-                    },
-                },
-                jpegPages,
-            );
+            const pdf = assembleRenderedPages(pages);
+            const data = await pdf.arrayBuffer();
+            const pending = this.pendingCallbacks.get(request.id);
+            if (!pending) return;
+            this.pendingCallbacks.delete(request.id);
+            pending.resolve({
+                success: true,
+                data,
+                originalSize: request.buffer.byteLength,
+                compressedSize: data.byteLength,
+                engine: 'canvas-fallback',
+            });
         } catch (err) {
             const pending = this.pendingCallbacks.get(request.id);
             if (!pending) return;

@@ -1,12 +1,14 @@
 import React, { createContext, useContext, useReducer, useCallback, useEffect, useRef } from 'react';
-import type { ImageFileInfo, ConvertProgress, ImageToPDFOptions, ImageOutputMode } from '../types/image';
+import type { ImageFileInfo, ConvertProgress, ImageToPDFOptions } from '../types/image';
 import { generateId, downloadBlob } from '../utils';
-import { makeThumbnailUrl, readImageSize } from '../utils/imageSize';
+import { isAcceptedImageFile } from '../utils/imageFiles';
+import { readImageListFacts, thumbEdgeSize, type ImageListFacts } from '../utils/imageSize';
+import { yieldToMain } from '../utils/yieldToMain';
+import { requestPreview, stopPreviewWorker } from '../workers/imagePreviewQueue';
+import { runImagePdfJob } from '../workers/runImagePdfJob';
 import ImageToPdfWorker from '../workers/imageToPdf.worker?worker';
 
-const HEIC_EXTENSIONS = new Set(['.heic', '.heif']);
-const PREVIEW_POOL = 2;
-const CONVERT_TIMEOUT_MS = 180_000;
+const LARGE_FILE = 8 * 1024 * 1024;
 
 interface ImageToPDFState {
     files: ImageFileInfo[];
@@ -97,16 +99,6 @@ interface ImageToPDFContextValue extends ImageToPDFState {
 
 const ImageToPDFContext = createContext<ImageToPDFContextValue | null>(null);
 
-function isHeicFile(file: File): boolean {
-    if (file.type === 'image/heic' || file.type === 'image/heif') return true;
-    const extension = '.' + file.name.split('.').pop()?.toLowerCase();
-    return HEIC_EXTENSIONS.has(extension);
-}
-
-function isAcceptedImageFile(file: File): boolean {
-    return file.type.startsWith('image/') || isHeicFile(file);
-}
-
 function revokePreview(url: string | null): void {
     if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
 }
@@ -116,51 +108,18 @@ function generatePDFFilename(): string {
     return `images_to_pdf_${stamp}.pdf`;
 }
 
-async function imageBlob(file: File): Promise<Blob> {
-    if (!isHeicFile(file)) return file;
-    const heic2any = (await import('heic2any')).default;
-    const converted = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 });
-    const blob = Array.isArray(converted) ? converted[0] : converted;
-    if (!blob) throw new Error('Could not read a HEIC image');
-    return blob;
-}
-
-async function runPool<T>(items: readonly T[], task: (item: T) => Promise<void>): Promise<void> {
+async function runPool<T>(items: readonly T[], limit: number, task: (item: T) => Promise<void>): Promise<void> {
     if (items.length === 0) return;
     let next = 0;
-    const workers = Array.from({ length: Math.min(PREVIEW_POOL, items.length) }, async () => {
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
         while (next < items.length) {
-            const item = items[next];
+            const current = next;
             next += 1;
+            const item = items[current];
             if (item) await task(item);
         }
     });
     await Promise.all(workers);
-}
-
-interface WorkerSuccess {
-    id: string;
-    type: 'done';
-    buffer: ArrayBuffer;
-}
-
-interface WorkerProgress {
-    id: string;
-    type: 'progress';
-    progress: number;
-    message: string;
-}
-
-interface WorkerFailure {
-    id: string;
-    type: 'error';
-    message: string;
-}
-
-function isWorkerMessage(value: unknown): value is WorkerSuccess | WorkerProgress | WorkerFailure {
-    if (!value || typeof value !== 'object') return false;
-    const record = value as Record<string, unknown>;
-    return typeof record.id === 'string' && typeof record.type === 'string';
 }
 
 export function ImageToPDFProvider({ children }: { children: React.ReactNode }) {
@@ -177,6 +136,7 @@ function useImageToPdfState(): ImageToPDFContextValue {
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
+            stopPreviewWorker();
             for (const file of filesRef.current) revokePreview(file.previewUrl);
         };
     }, []);
@@ -273,11 +233,20 @@ async function loadPreviews(
     dispatch: React.Dispatch<ImageToPDFAction>,
     mountedRef: React.RefObject<boolean>,
 ): Promise<void> {
-    await runPool(files, async (fileInfo) => {
-        const [size, previewUrl] = await Promise.all([
-            readImageSize(fileInfo.file),
-            makeThumbnailUrl(fileInfo.file),
-        ]);
+    const limit = files.some((file) => file.size >= LARGE_FILE) ? 1 : 2;
+    await runPool(files, limit, (fileInfo) => loadPreview(fileInfo, dispatch, mountedRef));
+}
+
+async function loadPreview(
+    fileInfo: ImageFileInfo,
+    dispatch: React.Dispatch<ImageToPDFAction>,
+    mountedRef: React.RefObject<boolean>,
+): Promise<void> {
+    await yieldToMain();
+    if (!mountedRef.current) return;
+    try {
+        const facts = await readImageListFacts(fileInfo.file);
+        const previewUrl = await previewUrlFor(fileInfo.file, facts);
         if (!mountedRef.current) {
             revokePreview(previewUrl);
             return;
@@ -287,15 +256,35 @@ async function loadPreviews(
             payload: {
                 id: fileInfo.id,
                 updates: {
-                    width: size?.width ?? 0,
-                    height: size?.height ?? 0,
+                    width: facts.width,
+                    height: facts.height,
                     previewUrl,
                     isLoading: false,
                     error: null,
                 },
             },
         });
-    });
+    } catch {
+        if (!mountedRef.current) return;
+        dispatch({
+            type: 'UPDATE_FILE',
+            payload: { id: fileInfo.id, updates: { isLoading: false, error: null } },
+        });
+    }
+}
+
+async function previewUrlFor(file: Blob, facts: ImageListFacts): Promise<string | null> {
+    if (facts.thumbBytes) return urlFromThumb(facts.thumbBytes);
+    if (!facts.scaledPreview) return null;
+    const target = facts.width > 0 && facts.height > 0 ? thumbEdgeSize(facts.width, facts.height) : { width: 160, height: 0 };
+    const blob = await requestPreview(file, target.width, target.height);
+    return blob ? URL.createObjectURL(blob) : null;
+}
+
+function urlFromThumb(bytes: Uint8Array): string {
+    const copy = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(copy).set(bytes);
+    return URL.createObjectURL(new Blob([copy], { type: 'image/jpeg' }));
 }
 
 interface ConvertSession {
@@ -320,14 +309,19 @@ async function startConvert(session: ConvertSession): Promise<void> {
         payload: { status: 'loading', progress: 4, message: 'Starting conversion…' },
     });
     try {
-        const buffer = await convertInWorker({
+        const blob = await runImagePdfJob({
             worker: session.ensureWorker(),
             files: state.files,
-            options: state.options,
-            dispatch,
+            mode: state.options.outputMode,
+            pageSize: state.options.pageSize,
+            orientation: state.options.orientation,
+            marginMm: state.options.margin,
+            onProgress: (progress, message) => {
+                dispatch({ type: 'SET_CONVERT_PROGRESS', payload: { status: 'converting', progress, message } });
+            },
             failRef: session.failRef,
         });
-        finishConvert(buffer, dispatch, session.clearFiles);
+        finishConvert(blob, dispatch, session.clearFiles);
     } catch (error) {
         failConvert(error, session.workerRef, dispatch);
     } finally {
@@ -348,8 +342,8 @@ function openWorker(workerRef: React.RefObject<Worker | null>, fail: (error: Err
     return worker;
 }
 
-function finishConvert(buffer: ArrayBuffer, dispatch: React.Dispatch<ImageToPDFAction>, clearFiles: () => void): void {
-    downloadBlob(buffer, generatePDFFilename());
+function finishConvert(blob: Blob, dispatch: React.Dispatch<ImageToPDFAction>, clearFiles: () => void): void {
+    downloadBlob(blob, generatePDFFilename());
     dispatch({
         type: 'SET_CONVERT_PROGRESS',
         payload: { status: 'complete', progress: 100, message: 'Download started!' },
@@ -371,75 +365,6 @@ function failConvert(
         workerRef.current = null;
     }
     dispatch({ type: 'SET_CONVERT_PROGRESS', payload: { status: 'error', progress: 0, message } });
-}
-
-interface WorkerJob {
-    worker: Worker;
-    files: ImageFileInfo[];
-    options: ImageToPDFOptions;
-    dispatch: React.Dispatch<ImageToPDFAction>;
-    failRef: React.RefObject<((error: Error) => void) | null>;
-}
-
-async function convertInWorker(job: WorkerJob): Promise<ArrayBuffer> {
-    const { worker, options, dispatch } = job;
-    const blobs: Blob[] = [];
-    for (const file of job.files) blobs.push(await imageBlob(file.file));
-    const id = generateId();
-    return new Promise((resolve, reject) => {
-        job.failRef.current = reject;
-        const timeoutId = window.setTimeout(() => {
-            worker.removeEventListener('message', onMessage);
-            reject(new Error('Conversion took too long. Try Compress, or fewer images.'));
-        }, CONVERT_TIMEOUT_MS);
-        const onMessage = (event: MessageEvent) => {
-            handleWorkerMessage(event.data, id, {
-                onProgress: (progress, message) => {
-                    dispatch({ type: 'SET_CONVERT_PROGRESS', payload: { status: 'converting', progress, message } });
-                },
-                onDone: (buffer) => {
-                    window.clearTimeout(timeoutId);
-                    worker.removeEventListener('message', onMessage);
-                    resolve(buffer);
-                },
-                onError: (message) => {
-                    window.clearTimeout(timeoutId);
-                    worker.removeEventListener('message', onMessage);
-                    reject(new Error(message));
-                },
-            });
-        };
-        worker.addEventListener('message', onMessage);
-        worker.postMessage({
-            id,
-            mode: options.outputMode satisfies ImageOutputMode,
-            pageSize: options.pageSize,
-            orientation: options.orientation,
-            marginMm: options.margin,
-            files: blobs.map((blob) => ({ blob })),
-        });
-    });
-}
-
-function handleWorkerMessage(
-    data: unknown,
-    id: string,
-    handlers: {
-        onProgress: (progress: number, message: string) => void;
-        onDone: (buffer: ArrayBuffer) => void;
-        onError: (message: string) => void;
-    },
-): void {
-    if (!isWorkerMessage(data) || data.id !== id) return;
-    if (data.type === 'progress' && typeof data.progress === 'number' && typeof data.message === 'string') {
-        handlers.onProgress(data.progress, data.message);
-        return;
-    }
-    if (data.type === 'done' && data.buffer instanceof ArrayBuffer) {
-        handlers.onDone(data.buffer);
-        return;
-    }
-    if (data.type === 'error') handlers.onError(data.message || 'Could not build the PDF');
 }
 
 export function useImageToPDF(): ImageToPDFContextValue {
