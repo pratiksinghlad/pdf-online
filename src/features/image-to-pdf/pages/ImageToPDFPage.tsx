@@ -1,53 +1,7 @@
 import { Box, Heading, Text, VStack, Container } from '@chakra-ui/react';
 import { ImageDropZone, ImageFileList, ImageQualityChoice, ConvertButton } from '../components';
-import { MotionBox, FeatureGrid, RelatedTools } from '../../../components';
+import { MotionBox } from '../../../components';
 import { ImageToPDFProvider } from '../../../context/ImageToPDFContext';
-
-// ---------------------------------------------------------------------------
-// Static data
-// ---------------------------------------------------------------------------
-
-const FEATURES = [
-    {
-        emoji: '🖼️',
-        bg: 'purple.100',
-        title: 'All Formats Supported',
-        description:
-            'Supports JPG, PNG, WebP, GIF, BMP, HEIC (iPhone), HEIF, TIFF, AVIF, SVG and more. Convert any image to PDF instantly.',
-    },
-    {
-        emoji: '🔀',
-        bg: 'blue.100',
-        title: 'Easy Reordering',
-        description:
-            'Drag and drop to arrange images in your preferred order before converting.',
-    },
-    {
-        emoji: '🔒',
-        bg: 'green.100',
-        title: '100% Private',
-        description:
-            'All conversion happens in your browser. Your images are never uploaded to any server.',
-    },
-] as const;
-
-const RELATED_TOOLS = [
-    {
-        label: 'JSON to Anything',
-        description: 'Convert JSON to YAML, TOML, CSV, XML and more.',
-        href: 'https://pratiksinghlad.github.io/json-to-anything/',
-        emoji: '🔄',
-        color: '#6366f1',
-    },
-] as const;
-
-// ---------------------------------------------------------------------------
-// Sub-components
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Page content
-// ---------------------------------------------------------------------------
 
 function ImageToPDFPageContent() {
     return (
@@ -102,9 +56,6 @@ function ImageToPDFPageContent() {
                     <ConvertButton />
                 </VStack>
             </Container>
-
-                        <FeatureGrid title="Why Choose Our Image to PDF Converter?" features={FEATURES} />
-            <RelatedTools tools={RELATED_TOOLS} />
         </Box>
     );
 }

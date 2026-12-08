@@ -1,62 +1,7 @@
 import { Box, Heading, Text, VStack, Container, HStack, Badge } from '@chakra-ui/react';
 import { PdfToImageDropZone, PdfToImageOptions, PagePreviewGrid, ExportActions } from '../components';
 import { PdfToImageProvider, usePdfToImage } from '../context/PdfToImageContext';
-import { MotionBox, FeatureGrid, RelatedTools } from '../../../components';
-
-// ---------------------------------------------------------------------------
-// Static data
-// ---------------------------------------------------------------------------
-
-const FEATURES = [
-    {
-        emoji: '🖼️',
-        bg: 'orange.100',
-        title: 'High-Quality Export',
-        description:
-            'Render PDF pages at up to 3× resolution for crystal-clear images. Choose between PNG (lossless) or JPG (compact).',
-    },
-    {
-        emoji: '🔒',
-        bg: 'green.100',
-        title: '100% Private',
-        description:
-            'All conversion happens in your browser. Your PDF is never uploaded to any server — complete privacy guaranteed.',
-    },
-    {
-        emoji: '⚡',
-        bg: 'blue.100',
-        title: 'Batch Processing',
-        description:
-            'Convert all pages at once, select individual pages to download, or export everything as a ZIP archive.',
-    },
-] as const;
-
-const RELATED_TOOLS = [
-    {
-        label: 'Image to PDF',
-        description: 'Convert images into a PDF document.',
-        href: '/image-to-pdf',
-        emoji: '📸',
-        color: '#38a169',
-        isInternal: true,
-    },
-    {
-        label: 'Compress PDF',
-        description: 'Reduce PDF file size while preserving quality.',
-        href: '/compress',
-        emoji: '📦',
-        color: '#3182ce',
-        isInternal: true,
-    },
-] as const;
-
-// ---------------------------------------------------------------------------
-// Sub-components
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// File info card
-// ---------------------------------------------------------------------------
+import { MotionBox } from '../../../components';
 
 function LoadedFileCard() {
     const { file, removeFile, pages } = usePdfToImage();
@@ -212,9 +157,6 @@ function PdfToImagePageContent() {
                     </VStack>
                 </Container>
             )}
-
-                        <FeatureGrid title="Why Convert with PDF Online?" features={FEATURES} />
-            <RelatedTools tools={RELATED_TOOLS} />
         </Box>
     );
 }

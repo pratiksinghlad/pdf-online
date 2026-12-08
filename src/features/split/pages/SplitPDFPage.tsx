@@ -1,62 +1,7 @@
 import { Box, Heading, Text, VStack, Container, HStack, Badge } from '@chakra-ui/react';
 import { SplitDropZone, RangeBuilder, SplitButton } from '../components';
 import { SplitProvider, useSplit } from '../../../context/SplitContext';
-import { MotionBox, FeatureGrid, RelatedTools } from '../../../components';
-
-// ---------------------------------------------------------------------------
-// Static data
-// ---------------------------------------------------------------------------
-
-const FEATURES = [
-    {
-        emoji: '✂️',
-        bg: 'orange.100',
-        title: 'Flexible Page Ranges',
-        description:
-            'Define multiple ranges like 1-3 and 4-6. Each range becomes its own PDF or all are combined — your choice.',
-    },
-    {
-        emoji: '🔒',
-        bg: 'green.100',
-        title: '100% Private',
-        description:
-            'All splitting happens in your browser using a Web Worker. Your PDF is never uploaded to any server.',
-    },
-    {
-        emoji: '⚡',
-        bg: 'blue.100',
-        title: 'Fast & Efficient',
-        description:
-            'Powered by pdf-lib running in a background thread. The UI stays responsive even for large documents.',
-    },
-] as const;
-
-const RELATED_TOOLS = [
-    {
-        label: 'Merge PDF',
-        description: 'Combine multiple PDFs into one document.',
-        href: '/merge',
-        emoji: '🔀',
-        color: '#e53e3e',
-        isInternal: true,
-    },
-    {
-        label: 'JSON to Anything',
-        description: 'Convert JSON to YAML, TOML, CSV, XML and more.',
-        href: 'https://pratiksinghlad.github.io/json-to-anything/',
-        emoji: '🔄',
-        color: '#6366f1',
-        isInternal: false,
-    },
-] as const;
-
-// ---------------------------------------------------------------------------
-// Sub-components
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// File info card — shows loaded PDF details
-// ---------------------------------------------------------------------------
+import { MotionBox } from '../../../components';
 
 function LoadedFileCard() {
     const { file, removeFile } = useSplit();
@@ -196,9 +141,6 @@ function SplitPDFPageContent() {
                     <SplitButton />
                 </VStack>
             </Container>
-
-                        <FeatureGrid title="Why Use Our PDF Splitter?" features={FEATURES} />
-            <RelatedTools tools={RELATED_TOOLS} />
         </Box>
     );
 }
