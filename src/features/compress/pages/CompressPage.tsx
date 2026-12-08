@@ -6,28 +6,7 @@ import { CompressProvider, useCompress } from '../../../context/CompressContext'
 import { CompressDropZone } from '../components/CompressDropZone';
 import { CompressFileList } from '../components/CompressFileList';
 import { CompressOptionsPanel } from '../components/CompressOptionsPanel';
-import { MotionBox, FeatureGrid } from '../../../components';
-
-const COMPRESS_FEATURES = [
-    {
-        emoji: '🔒',
-        bg: 'green.100',
-        title: '100% Private',
-        description: 'All compression happens in your browser. Your files are never uploaded to any server.',
-    },
-    {
-        emoji: '✨',
-        bg: 'blue.100',
-        title: 'Quality Preserved',
-        description: 'Smart compression maintains document quality while significantly reducing file size.',
-    },
-    {
-        emoji: '⚡',
-        bg: 'purple.100',
-        title: 'Lightning Fast',
-        description: 'Compress multiple PDFs instantly. No waiting for uploads or downloads.',
-    },
-] as const;
+import { MotionBox } from '../../../components';
 
 function CompressPageContent() {
     const { files, addFiles } = useCompress();
@@ -263,10 +242,6 @@ function CompressPageContent() {
                         </Flex>
                     </Container>
                 </Box>
-            )}
-
-            {!hasFiles && (
-                <FeatureGrid title="Why Compress with PDF Online?" features={COMPRESS_FEATURES} />
             )}
         </Box>
     );

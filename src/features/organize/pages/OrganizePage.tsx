@@ -2,62 +2,7 @@ import { Box, Heading, Text, VStack, Container, HStack, Badge, Button } from '@c
 import { Download, Loader2 } from 'lucide-react';
 import { OrganizeDropZone, PageGrid, OrganizeToolbar } from '../components';
 import { OrganizeProvider, useOrganize } from '../context/OrganizeContext';
-import { MotionBox, FeatureGrid, RelatedTools } from '../../../components';
-
-// ---------------------------------------------------------------------------
-// Static data
-// ---------------------------------------------------------------------------
-
-const FEATURES = [
-    {
-        emoji: '🔄',
-        bg: 'purple.100',
-        title: 'Drag & Drop Reorder',
-        description:
-            'Rearrange pages visually by dragging them to new positions. See your changes in real-time with live thumbnails.',
-    },
-    {
-        emoji: '🔒',
-        bg: 'green.100',
-        title: '100% Private',
-        description:
-            'All processing happens in your browser using a Web Worker. Your PDF is never uploaded to any server.',
-    },
-    {
-        emoji: '⚡',
-        bg: 'blue.100',
-        title: 'Fast & Efficient',
-        description:
-            'Powered by pdf-lib running in a background thread. The UI stays responsive even for large documents.',
-    },
-] as const;
-
-const RELATED_TOOLS = [
-    {
-        label: 'Merge PDF',
-        description: 'Combine multiple PDFs into one document.',
-        href: '/merge',
-        emoji: '🔀',
-        color: '#e53e3e',
-        isInternal: true,
-    },
-    {
-        label: 'Split PDF',
-        description: 'Extract page ranges into separate files.',
-        href: '/split-pdf',
-        emoji: '✂️',
-        color: '#dd6b20',
-        isInternal: true,
-    },
-] as const;
-
-// ---------------------------------------------------------------------------
-// Sub-components
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// File info card — shows loaded PDF details
-// ---------------------------------------------------------------------------
+import { MotionBox } from '../../../components';
 
 function LoadedFileCard() {
     const { file, removeFile, pages } = useOrganize();
@@ -300,9 +245,6 @@ function OrganizePageContent() {
                     </VStack>
                 </Container>
             )}
-
-                        <FeatureGrid title="Why Use Our PDF Organizer?" features={FEATURES} />
-            <RelatedTools tools={RELATED_TOOLS} />
         </Box>
     );
 }

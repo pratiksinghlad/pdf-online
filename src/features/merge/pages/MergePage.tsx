@@ -1,30 +1,7 @@
 import { Box, Heading, Text, VStack, Container } from "@chakra-ui/react";
 import { DropZone, FileList, MergeButton } from "../components";
-import { MotionBox, FeatureGrid } from "../../../components";
+import { MotionBox } from "../../../components";
 import { PDFProvider } from "../../../context/PDFContext";
-const MERGE_FEATURES = [
-  {
-    emoji: "🔒",
-    bg: "green.100",
-    title: "100% Private",
-    description:
-      "All processing happens in your browser. Your files are never uploaded to any server.",
-  },
-  {
-    emoji: "⚡",
-    bg: "blue.100",
-    title: "Lightning Fast",
-    description:
-      "Uses Web Workers for background processing. No upload waiting time.",
-  },
-  {
-    emoji: "✨",
-    bg: "purple.100",
-    title: "Simple to Use",
-    description:
-      "Drag, drop, reorder, and merge. Works on desktop and mobile devices.",
-  },
-] as const;
 
 export function MergePageContent() {
   return (
@@ -82,9 +59,6 @@ export function MergePageContent() {
           <MergeButton />
         </VStack>
       </Container>
-
-      <FeatureGrid title="Why Choose PDF online?" features={MERGE_FEATURES} />
-
     </Box>
   );
 }
