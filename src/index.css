@@ -127,6 +127,31 @@ body {
   }
 }
 
+@keyframes sidebar-enter {
+  from {
+    translate: -100% 0;
+  }
+
+  to {
+    translate: 0 0;
+  }
+}
+
+.app-sidebar-drawer {
+  animation: sidebar-enter 180ms ease;
+}
+
+@media (forced-colors: active) {
+  .app-sidebar-sheet {
+    background: Canvas;
+    border-inline-end: 1px solid CanvasText;
+  }
+
+  .app-sidebar-sheet a[aria-current="page"] {
+    outline: 2px solid CanvasText;
+  }
+}
+
 /* Reduce motion for users who prefer it */
 @media (prefers-reduced-motion: reduce) {
 
