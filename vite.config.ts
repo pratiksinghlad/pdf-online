@@ -56,7 +56,7 @@ export default defineConfig({
             if (
               id.includes('react') || 
               id.includes('react-dom') || 
-              id.includes('react-router-dom') ||
+              id.includes('@tanstack') ||
               id.includes('@chakra-ui') || 
               id.includes('@emotion') ||
               id.includes('framer-motion')
@@ -98,7 +98,7 @@ export default defineConfig({
   },
   // Optimize dependencies
   optimizeDeps: {
-    include: ['react', 'react-dom', '@chakra-ui/react', 'pdf-lib'],
+    include: ['react', 'react-dom', '@tanstack/react-router', '@chakra-ui/react', 'pdf-lib'],
     exclude: ['pdfjs-dist'], // Lazy load this as it's large and has its own worker
   },
 });

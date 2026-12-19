@@ -1,7 +1,7 @@
 import { Box, Flex, Text, VStack } from "@chakra-ui/react";
 import { ExternalLink } from "lucide-react";
 import type { ReactElement, Ref } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation } from "@tanstack/react-router";
 import { GITHUB_REPO_URL } from "../../utils/constants";
 import {
   HOME_PATH,
@@ -134,7 +134,7 @@ function SidebarSection({
 }
 
 function SidebarLink({ item }: { item: NavItem }): ReactElement {
-  const { pathname } = useLocation();
+  const pathname = useLocation({ select: (location) => location.pathname });
   const current = isNavItemCurrent(pathname, item.path);
   const Icon = item.icon;
 

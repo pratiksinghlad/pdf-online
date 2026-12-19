@@ -1,5 +1,5 @@
 import { Box, Heading, Text, VStack, Container, HStack, Flex, Icon } from '@chakra-ui/react';
-import { Link } from 'react-router-dom';
+import { Link } from '@tanstack/react-router';
 import { useCallback } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { CompressProvider, useCompress } from '../../../context/CompressContext';

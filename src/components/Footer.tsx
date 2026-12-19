@@ -7,7 +7,7 @@ import {
   VStack,
   Icon,
 } from "@chakra-ui/react";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink } from "@tanstack/react-router";
 import { GITHUB_PROFILE_ID, MY_NAME } from "../utils/constants";
 
 export function Footer() {
