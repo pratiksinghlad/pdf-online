@@ -3,7 +3,7 @@ import { ChakraProvider, Box, Center, Spinner } from "@chakra-ui/react";
 import { Suspense, lazy } from "react";
 import { system } from "./theme";
 
-import { Navbar, Footer } from "./components";
+import { AppShell, Footer } from "./components";
 
 import { isTauri } from "@tauri-apps/api/core";
 
@@ -61,9 +61,8 @@ function App() {
   return (
     <ChakraProvider value={system}>
       <Router basename={basename}>
-        <Box minH="100vh" display="flex" flexDirection="column">
-          <Navbar />
-          <Box as="main" flex="1" pt={{ base: "80px", md: "100px" }}>
+        <AppShell>
+          <Box as="main" flex="1" minW="0">
             <Suspense fallback={<LoadingFallback />}>
               <Routes>
                 <Route path="/" element={<MergePage />} />
@@ -81,7 +80,7 @@ function App() {
             </Suspense>
           </Box>
           <Footer />
-        </Box>
+        </AppShell>
       </Router>
     </ChakraProvider>
   );

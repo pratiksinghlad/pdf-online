@@ -10,7 +10,7 @@ import {
   VStack,
 } from "@chakra-ui/react";
 import { motion } from "framer-motion";
-import { GITHUB_PROFILE_ID } from "../utils/constants";
+import { GITHUB_REPO_URL } from "../utils/constants";
 import { openExternalLink } from "../utils";
 
 const MotionBox = motion.create(Box);
@@ -263,9 +263,7 @@ export function AboutPage() {
               <Link
                 color="brand.500"
                 onClick={() =>
-                  openExternalLink(
-                    `https://github.com/${GITHUB_PROFILE_ID}/pdf-online`,
-                  )
+                  openExternalLink(GITHUB_REPO_URL)
                 }
                 cursor="pointer"
               >

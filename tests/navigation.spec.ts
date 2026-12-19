@@ -118,6 +118,53 @@ test.describe('PDF Online Navigation and Basic UI Tests', () => {
     expect(errors).toEqual([]);
   });
 
+  test('sidebar lists every tool and can hide and show', async ({ page }) => {
+    await page.goto('');
+    const sidebar = page.getByRole('navigation', { name: 'Primary' });
+    await expect(sidebar.getByRole('link', { name: 'Merge PDF' })).toHaveAttribute('aria-current', 'page');
+    await expect(sidebar.getByRole('link', { name: 'Split PDF' })).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: 'Organize PDF' })).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: 'PDF to Image' })).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: 'About' })).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: 'How It Works' })).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: 'GitHub' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Hide sidebar' }).click();
+    await expect(sidebar).toBeHidden();
+    await page.getByRole('button', { name: 'Show sidebar' }).click();
+    await expect(sidebar.getByRole('link', { name: 'Compress PDF' })).toBeVisible();
+  });
+
+  test('remembers a collapsed desktop sidebar', async ({ page }) => {
+    await page.goto('');
+    await page.getByRole('button', { name: 'Hide sidebar' }).click();
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Show sidebar' })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Primary' })).toBeHidden();
+  });
+
+  test('mobile sidebar opens, navigates, and closes from the backdrop or Escape', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('');
+    await expect(page.getByRole('navigation', { name: 'Primary' })).toBeHidden();
+
+    await page.getByRole('button', { name: 'Show sidebar' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Primary' });
+    await expect(dialog.getByRole('link', { name: 'Unlock PDF' })).toBeVisible();
+    await dialog.click({ position: { x: 360, y: 160 } });
+    await expect(dialog).toBeHidden();
+
+    await page.getByRole('button', { name: 'Show sidebar' }).click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog', { name: 'Primary' })).toBeHidden();
+
+    await page.getByRole('button', { name: 'Show sidebar' }).click();
+    await page.getByRole('link', { name: 'Split PDF' }).click();
+    await expect(page).toHaveURL(/.*\/split-pdf/);
+    await expect(page.getByRole('dialog', { name: 'Primary' })).toBeHidden();
+    await expect(page.getByRole('heading', { name: /Split PDF/i })).toBeVisible();
+  });
+
   test('custom compression accepts up to 500 DPI', async ({ page }) => {
     await page.goto('compress');
     const dropzone = page.getByRole('button', { name: /Drop PDF files here/i });
