@@ -11,11 +11,12 @@ import {
   Unlock,
   type LucideIcon,
 } from "lucide-react";
+import type { AppRoutePath } from "../../router";
 import { HOME_PATH, MERGE_PATH } from "./constants";
 
 export interface NavItem {
   label: string;
-  path: string;
+  path: AppRoutePath;
   icon: LucideIcon;
   color: string;
 }
@@ -36,7 +37,7 @@ export const RESOURCE_NAV_ITEMS: readonly NavItem[] = [
   { label: "How It Works", path: "/how-it-works", icon: HelpCircle, color: "gray.600" },
 ];
 
-export function isNavItemCurrent(pathname: string, path: string): boolean {
+export function isNavItemCurrent(pathname: string, path: AppRoutePath): boolean {
   if (path === MERGE_PATH) {
     return pathname === HOME_PATH || pathname === MERGE_PATH;
   }

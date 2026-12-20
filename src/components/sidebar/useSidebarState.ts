@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation } from "@tanstack/react-router";
 import {
   SIDEBAR_DOCK_MEDIA,
   SIDEBAR_OPEN_STORAGE_KEY,
@@ -53,7 +53,7 @@ export function useIsDocked(): boolean {
 
 export function useSidebarState(): SidebarState {
   const isDocked = useIsDocked();
-  const { pathname } = useLocation();
+  const pathname = useLocation({ select: (location) => location.pathname });
   const [isOpen, setIsOpen] = useState(readInitialOpen);
 
   useEffect(() => {
